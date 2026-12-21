@@ -1,0 +1,776 @@
+'use strict';
+// ---------- input & HUD ----------
+const UI = {
+  sel: [], mode: null, placing: null, inspect: null, keys: {},
+  mouse: { x: 0, y: 0, wx: 0, wy: 0, down: false, bx: 0, by: 0, drag: false, inside: false },
+  losTool: false, losInfo: null, cursorLos: false, cl: null, viewshed: false, vs: null, vsT: 0, panelT: 0, shopT: 0,
+  lastClick: 0, lastClickUnit: null, mid: null, shopCat: 'TNK',
+};
+const MODE_HINT = {
+  attack: 'ATTACK-MOVE: click ground (stop and fight on contact) or click an enemy',
+  fast: 'FAST MOVE: click destination (prefers roads)',
+  area: 'AREA ATTACK: click (250 m) or drag to size the area — units go there and hunt every enemy they see inside it',
+  reverse: 'REVERSE: click destination (keeps front armor forward)',
+  fire: 'FIRE MISSION (HE): click target area',
+  smoke: 'SMOKE MISSION: click target area',
+  place: 'PLACE UNIT: click inside your deployment zone (Shift = keep placing, right-click = cancel)',
+};
+
+UI.liveSel = () => UI.sel.filter(u => u.alive && !u.mountedIn);
+// selecting one member of a group selects the whole group
+UI.expandGroups = function (list) {
+  const gs = new Set(list.filter(u => u.grp).map(u => u.grp));
+  if (!gs.size) return list;
+  const out = new Set(list);
+  for (const u of G.units) if (u.alive && !u.mountedIn && u.side === G.player && gs.has(u.grp)) out.add(u);
+  return [...out];
+};
+UI.nextGrp = 1;
+// a group is "open" (drawn as individual units) while any member is selected or inspected
+UI.groupOpen = id => UI.sel.some(u => u.grp === id && u.alive) || (UI.inspect && UI.inspect.grp === id);
+// collapsed groups: drawn and clicked as one icon at the members' centre
+// a unit's station: where its own (player-given) move or firing-line order puts it — the order it is still carrying out,
+// otherwise the last one it completed. null if it has never been given one.
+UI.station = function (u) {
+  for (let i = u.orders.length - 1; i >= 0; i--) { const o = u.orders[i]; if (o.t === 'move' && !o.auto && !o.rout) return o; }
+  const rs = u.orders.find(o => o.t === 'resupply'); if (rs) return rs.rest && rs.rest.length ? rs.rest[rs.rest.length - 1] : { x: rs.rx, y: rs.ry };
+  return u.post || null;
+};
+UI.offStation = u => { const st = UI.station(u); return !!st && (U.dist(u.x, u.y, st.x, st.y) > 60 || (u.isHeli && u.alt < 40)); };
+UI.collapsedGroups = function () {
+  const by = new Map();
+  for (const u of G.units) {
+    if (!u.grp || !u.alive || u.mountedIn || u.side !== G.player) continue;
+    if (!by.has(u.grp)) by.set(u.grp, []);
+    by.get(u.grp).push(u);
+  }
+  const out = [];
+  for (const [id, m] of by) {
+    if (m.length < 2 || UI.groupOpen(id)) continue;
+    // the icon sits where the group is meant to be (its line), if every member has a station; otherwise at the average position
+    let x = 0, y = 0; const sts = m.map(UI.station);
+    if (sts.every(Boolean)) for (const st of sts) { x += st.x; y += st.y; }
+    else for (const u of m) { x += u.x; y += u.y; }
+    const count = new Map(); for (const u of m) count.set(u.def, (count.get(u.def) || 0) + 1);
+    const def = [...count.entries()].sort((a, b) => b[1] - a[1])[0][0];
+    const lead = m.find(u => u.def === def);
+    out.push({ id, members: m, x: x / m.length, y: y / m.length, lead, same: count.size === 1, off: m.filter(UI.offStation).length });
+  }
+  return out;
+};
+UI.toggleGroup = function (sel) {
+  sel = sel.filter(u => u.side === G.player);
+  if (!sel.length) return;
+  const g0 = sel[0].grp;
+  const members = g0 ? G.units.filter(u => u.alive && u.grp === g0) : [];
+  if (sel.length === 1 || (g0 && sel.every(u => u.grp === g0) && members.every(u => sel.includes(u)))) {
+    const ids = new Set(sel.map(u => u.grp).filter(Boolean));
+    for (const u of G.units) if (ids.has(u.grp)) { u.grp = 0; u.spCap = 0; }
+    if (ids.size) G.msg('Group split up');
+    return;
+  }
+  const id = UI.nextGrp++;
+  for (const u of sel) u.grp = id;
+  G.msg(`Grouped ${sel.length} units (moves at the slowest unit's speed). Press G again to split.`);
+};
+UI.deselect = u => { UI.sel = UI.sel.filter(x => x !== u); if (UI.inspect === u) UI.inspect = null; };
+
+UI.init = function () {
+  UI.mm = document.getElementById('minimap');
+  UI.buildShop();
+  const cv = R.cv;
+  cv.addEventListener('mousedown', UI.onDown);
+  addEventListener('mousemove', UI.onMove);
+  addEventListener('mouseup', UI.onUp);
+  cv.addEventListener('wheel', UI.onWheel, { passive: false });
+  cv.addEventListener('contextmenu', e => e.preventDefault());
+  cv.addEventListener('mouseenter', () => UI.mouse.inside = true);
+  cv.addEventListener('mouseleave', () => UI.mouse.inside = false);
+  addEventListener('keydown', UI.onKey);
+  addEventListener('keyup', e => { if (e.key === 'Alt') { e.preventDefault(); if (!UI.altOther && performance.now() - (UI.altDown || 0) < 300) { UI.altView = !UI.altView; G.msg(`Group view ${UI.altView ? 'on' : 'off'} (tap Alt to toggle, hold to peek)`); } } UI.keys[e.key.toLowerCase()] = false; if (e.key.toLowerCase() === 'v') { UI.losTool = false; UI.cursorLos = false; } if (e.key.toLowerCase() === 'q') UI.cursorLos = false; });
+  addEventListener('blur', () => { UI.keys = {}; UI.losTool = false; });
+  UI.mm.addEventListener('mousedown', UI.onMini);
+  UI.mm.addEventListener('mousemove', e => { if (e.buttons & 1) UI.onMini(e); });
+  UI.mm.addEventListener('contextmenu', e => { e.preventDefault(); UI.onMini(e, true); });
+  document.getElementById('btnStart').onclick = () => G.startBattle();
+  document.getElementById('btnHelp').onclick = () => UI.toggleHelp();
+  document.getElementById('btnMenu').onclick = () => MENU.openPause();
+  document.getElementById('help').onclick = () => UI.toggleHelp(false);
+  document.querySelectorAll('[data-speed]').forEach(b => b.onclick = () => { G.speedIdx = +b.dataset.speed; G.paused = false; });
+  document.getElementById('btnPause').onclick = () => G.paused = !G.paused;
+  document.getElementById('selpanel').addEventListener('mousedown', UI.onPanel);
+};
+
+// ---- shop ----
+UI.buildShop = function () {
+  const tabs = document.getElementById('shopTabs');
+  tabs.innerHTML = CATS.map(([k, n]) => `<button data-cat="${k}" title="${n}">${k}</button>`).join('');
+  tabs.onclick = e => { const b = e.target.closest('button'); if (b) { UI.shopCat = b.dataset.cat; UI.renderShop(); } };
+  const list = document.getElementById('shopList');
+  list.onclick = e => {
+    const card = e.target.closest('.card'); if (!card) return;
+    const def = DEFS[card.dataset.key];
+    let borrow = false;
+    if (G.avail(G.player, def.key) <= 0) {
+      if (!e.shiftKey) { G.msg(G.borrowLeft(G.player, def.key) > 0 ? `None left in your orbat — shift-click to borrow one from a neighbouring front (${G.buyCost(def, true)} pts)` : 'None left in your orbat'); return; }
+      if (G.borrowLeft(G.player, def.key) <= 0) { G.msg('The neighbouring fronts have none left to lend either'); return; }
+      borrow = true;
+    }
+    if (G.sides[G.player].pts < G.buyCost(def, borrow)) { G.msg('Not enough points' + (borrow ? ` (borrowing costs ${G.buyCost(def, true)})` : '')); return; }
+    UI.mode = 'place'; UI.placing = def.key; UI.borrow = borrow;
+  };
+  list.onmousemove = e => {
+    const card = e.target.closest('.card'), tt = document.getElementById('tooltip');
+    if (!card) { tt.style.display = 'none'; return; }
+    tt.innerHTML = UI.defHTML(DEFS[card.dataset.key]);
+    tt.style.display = 'block';
+    tt.style.left = '258px'; tt.style.top = Math.min(innerHeight - tt.offsetHeight - 10, e.clientY - 20) + 'px';
+  };
+  list.onmouseleave = () => document.getElementById('tooltip').style.display = 'none';
+  UI.renderShop();
+};
+UI.renderShop = function () {
+  // only the categories this side's orbats have
+  const cats = new Set(G.rosterDefs(G.player).map(d => d.cat));
+  if (!cats.has(UI.shopCat)) UI.shopCat = (CATS.find(([k]) => cats.has(k)) || ['TNK'])[0];
+  document.querySelectorAll('#shopTabs button').forEach(b => { b.classList.toggle('on', b.dataset.cat === UI.shopCat); b.style.display = cats.has(b.dataset.cat) ? '' : 'none'; });
+  const order = Object.fromEntries(NATIONS.map((n, i) => [n.id, i]));
+  const defs = G.rosterDefs(G.player).filter(d => d.cat === UI.shopCat).sort((a, b) => (order[a.nation] ?? 99) - (order[b.nation] ?? 99));
+  const many = new Set(defs.map(d => d.nation)).size > 1;
+  document.querySelector('.shophead .dim').textContent = '— ' + (G.player === 'B' ? 'BLUFOR' : 'REDFOR');
+  document.getElementById('shopList').innerHTML = defs.map(d => {
+    const tr = d.transport ? DEFS[d.transport] : null;
+    const main = d.weapons.map(w => W[w[0]].n).slice(0, 2).join(', ') || (d.radar ? 'Counter-battery radar' : 'unarmed');
+    const left = G.avail(G.player, d.key);
+    return `<div class="card${left <= 0 ? ' gone' : ''}" data-key="${d.key}" title="${left <= 0 && G.borrowLeft(G.player, d.key) > 0 ? 'Shift-click to borrow from a neighbouring front at double price' : ''}"><div class="cn">${many && d.nation ? `<span class="ntag">${NATION[d.nation].short}</span>` : ''}${d.name}<span class="cc">${left < Infinity ? `<span class="left">×${left}</span> ` : ''}<span class="price">${G.totalCost(d)}</span></span></div>
+      <div class="cs">${tr ? '+ ' + tr.name + ' · ' : ''}${main}</div></div>`;
+  }).join('');
+  UI.shopAfford();
+};
+UI.shopAfford = function () {
+  if (G.spectate) return;
+  const pts = G.sides[G.player].pts;
+  document.querySelectorAll('#shopList .card').forEach(c => {
+    const k = c.dataset.key, left = G.avail(G.player, k);
+    c.classList.toggle('poor', G.totalCost(DEFS[k]) > pts); c.classList.toggle('gone', left <= 0);
+    const l = c.querySelector('.left'); if (l) l.textContent = '×' + left;
+    // sold out: show what borrowing from a neighbouring front costs (shift-click), and how many it can still lend
+    const bl = left <= 0 ? G.borrowLeft(G.player, k) : 0, p = c.querySelector('.price');
+    c.classList.toggle('borrow', bl > 0);
+    if (l && bl > 0) l.textContent = '⇧ +' + bl;
+    if (p) p.textContent = bl > 0 ? G.buyCost(DEFS[k], true) : G.totalCost(DEFS[k]);
+    if (bl > 0) c.classList.toggle('poor', G.buyCost(DEFS[k], true) > pts);
+    c.title = bl > 0 ? `Sold out. Shift-click to borrow from a neighbouring front at double price (${bl} more available)` : '';
+  });
+};
+UI.weaponRow = function (w, ammo, max) {
+  // range text in the colour of the weapon's ring on the map
+  const ring = t => w.k === 'SMOKE' ? t : `<span style="color:${R.ringCol(w)}" title="${R.ringKind(w)} range ring">${t}</span>`;
+  const rng = w.ind ? `${ring((w.rg / 1000).toFixed(1) + ' km ind.')} · ${w.sal ? `salvo of ${w.sal}` : `${Math.round(60 / w.rt)}/min, then ${(60 / w.rs).toFixed(1).replace('.0', '')}/min`}` : [w.rg ? ring(w.rg + ' m') : '', w.rh ? `<span class="aa" title="anti-air range ring (dashed)">${w.rh} m AA</span>` : ''].filter(Boolean).join(' / ');
+  const stat = w.k === 'SMOKE' ? 'smoke' : w.k === 'AA' ? `dmg ${w.he}` : `AP ${w.ap || 0} · HE ${w.he || 0}`;
+  const am = ammo != null ? `<span class="${ammo === 0 ? 'bad' : ammo < max * 0.25 ? 'warn' : ''}">${ammo}/${max}</span>` : w.am;
+  return `<tr><td>${w.n}</td><td>${rng}</td><td>${stat}</td><td>${am}</td></tr>`;
+};
+UI.defHTML = function (d) {
+  const a = d.armor;
+  let h = `<b>${d.name}</b> <span class="dim">${d.nation ? NATION[d.nation].name + ' · ' : ''}${CATS.find(c => c[0] === d.cat)[1]} · ${G.totalCost(d)} pts</span><br>`;
+  h += `<span class="dim">Armor F/S/R/T</span> ${a.join('/')} · <span class="dim">Optics</span> ${OPTICS_NAME[d.optics]} · <span class="dim">Stealth</span> ${d.stealth} · <span class="dim">Speed</span> ${d.speed} km/h<br>`;
+  if (d.cmd) h += '<span class="good">Command unit — captures zones</span><br>';
+  if (d.radar) h += `<span class="good">Counter-battery radar (${d.radar / 1000} km): locates enemy guns and mortars when they fire, while stationary. Turn on Counter-battery (Z) on your artillery to answer automatically.</span><br>`;
+  if (d.supply) h += `<span class="good">Supply: ${d.supply}</span><br>`;
+  if (d.amph || d.type === 'inf') h += `<span class="dim">${d.amph ? 'Amphibious — ' : ''}can cross rivers (${Math.round(d.swim / 60)} min to prepare at the bank)</span><br>`;
+  h += '<table>' + d.weapons.map(([k, am]) => UI.weaponRow(W[k], null, am != null ? am : W[k].am)).join('') + '</table>';
+  if (d.transport) h += '<div class="dim" style="margin-top:4px">Transport:</div>' + UI.defHTML(DEFS[d.transport]).replace(/<b>/, '<b style="font-weight:600">');
+  return h;
+};
+
+// ---- selection panel ----
+UI.renderPanel = function () {
+  const el = document.getElementById('selpanel');
+  const sel = UI.liveSel();
+  const u = sel.length === 1 ? sel[0] : (!sel.length && UI.inspect && UI.inspect.alive ? UI.inspect : null);
+  if (!sel.length && !u) { el.style.display = 'none'; return; }
+  el.style.display = 'block';
+  if (u) {
+    const d = u.def, own = u.side === G.player;
+    const hpT = d.type === 'inf' ? `${Math.ceil(u.hp)}/${d.hp} men` : `${u.hp.toFixed(1)}/${d.hp}`;
+    const K = u.kills || { units: {}, rifles: 0 }, nK = Object.values(K.units).reduce((a, b) => a + b, 0);
+    let h = `<div class="ph"><b class="${u.side === 'B' ? 'side-b' : 'side-r'}">${d.name}</b> <span class="dim">${CATS.find(c => c[0] === d.cat)?.[1] || 'Transport'}</span>`;
+    if (u.weapons.length) h += ` <button data-act="kills" class="kbtn${UI.showKills ? ' on' : ''}" title="What this unit has destroyed">kills ${nK}${K.rifles ? ` · ${K.rifles} rifles` : ''} ${UI.showKills ? '▴' : '▾'}</button>`;
+    if (own) {
+      let b = '';
+      if (d.depotKit) b += '<button data-act="depot" class="primary">Establish depot (K)</button>';
+      if (d.depot) b += `<button data-act="heliok" class="${u.noHeli ? '' : 'on'}" title="Whether helicopters land and rearm at this depot">Helicopters: ${u.noHeli ? 'Not here' : 'Rearm here'}</button>`;
+      if (L.isTruck(u)) b += `<button data-act="autolog" class="${u.autoLog ? 'on' : ''}">Auto supply runs: ${u.autoLog ? 'On' : 'Off'}</button>`;
+      else if (!d.static && u.weapons.length) b += `<button data-act="autosup" class="${u.autoSup ? 'on' : ''}">Auto-resupply: ${u.autoSup ? 'On' : 'Off'}</button>`;
+      if (u.bridges > 0) b += '<button data-act="bridge" class="primary">Lay bridge (O)</button>';
+      if (UI.isArty(u)) b += `<button data-act="cb" class="${u.cbFire ? 'on' : ''}">Counter-battery (Z): ${u.cbFire ? 'On' : 'Off'}</button>`;
+      if (UI.isArty(u)) b += `<button data-act="autoarty" class="${u.autoArty ? 'on' : ''}">Auto fire (J): ${u.autoArty ? 'On' : 'Off'}</button>`;
+      if (!d.static) b += `<button data-act="stance">${['Fire at will', 'Return fire', 'Hold fire'][u.stance]}</button>${u.passenger ? '<button data-act="unload">Unload (U)</button>' : ''}<button data-act="stop">Stop</button>`;
+      h += `<span class="btns">${b}</span>`;
+    }
+    h += `</div><div class="row"><span class="dim">HP</span> ${hpT} &nbsp; <span class="dim">Morale</span> <span class="${u.supp > 70 ? 'bad' : u.supp > 40 ? 'warn' : ''}">${u.state()} (${Math.round(u.supp)})</span> &nbsp; <span class="dim">Armor</span> ${d.armor.join('/')} &nbsp; <span class="dim">Optics</span> <span class="optring" title="spotting range — the faint dotted white ring">${OPTICS_NAME[d.optics]} (${d.optics} m)</span> &nbsp; <span class="dim">Terrain</span> ${T.groundName(u.x, u.y)}, ${Math.round(T.heightAt(u.x, u.y))} m</div>`;
+    if (d.supply) h += `<div class="row good">Supply remaining: ${Math.round(u.supply)}/${d.supply}${d.depot ? ` (+${L.DEPOT_REGEN}/s from the rear; rearms and repairs within 200 m)` : ''}</div>`;
+    if (own && u.weapons.length) { const af = L.ammoFrac(u); h += `<div class="row"><span class="dim">Ammo</span> <span class="${af < L.LOW ? 'bad' : af < 0.6 ? 'warn' : ''}">${Math.round(af * 100)}%</span>${u.orders[0] && u.orders[0].t === 'resupply' ? ' <span class="warn">— heading to depot</span>' : ''}${u.orders[0] && u.orders[0].t === 'logi' ? (u.orders[0].refill ? ' <span class="dim">— refilling at depot</span>' : ` <span class="dim">— supplying ${u.orders[0].target.def.name}</span>`) : ''}</div>`; }
+    if (u.orders[0] && u.orders[0].t === 'depot') h += `<div class="row warn">Setting up depot… ${Math.ceil(L.DEPOT_SETUP - u.orders[0].t0)} s</div>`;
+    if (u.crossT != null) h += `<div class="row warn">Preparing to cross the river… ${Math.ceil(u.crossT)} s</div>`;
+    else if (u.crossing) h += '<div class="row warn">Crossing the river</div>';
+    if (d.cmd) h += '<div class="row good">Command unit — stand inside a zone to capture it</div>';
+    if (d.radar) h += `<div class="row ${u.speedNow > 0.5 ? 'warn' : 'good'}">Counter-battery radar, ${d.radar / 1000} km — ${u.speedNow > 0.5 ? 'moving: radar off' : `tracking ${G.located[u.side].filter(e => G.time - e.t < 60).length} enemy batteries`}. Must be stationary.</div>`;
+    if (u.isHeli && own) h += u.alt < 1 ? `<div class="row warn">Landed — rearming (a full reload takes ${G.HELI_RELOAD} s); give any order to take off</div>`
+      : u.alt < 40 ? `<div class="row warn">${u.supNear && !u.orders.length ? 'Landing' : 'Taking off'} — cannot fire below 40 m</div>`
+      : `<div class="row dim">Idle within 200 m of a supply unit or depot, it lands to rearm (${G.HELI_RELOAD} s for a full load) and can't fire while down</div>`;
+    h += '<table>' + u.weapons.map(s => UI.weaponRow(s.w, s.ammo, s.max)).join('') + '</table>';
+    if (UI.showKills && u.weapons.length) {
+      const rows = Object.entries(K.units).map(([k, n]) => [DEFS[k], n]).sort((a, b) => b[0].cost - a[0].cost);
+      h += `<div class="killlist">${K.rifles ? `<div><span>Rifles (infantry killed)</span><span>${K.rifles}</span></div>` : ''}${K.crew ? `<div><span>Crew (vehicle casualties)</span><span>${K.crew}</span></div>` : ''}${rows.map(([df, n]) => `<div><span>${df.name}</span><span>${n}</span></div>`).join('')}${!rows.length && !K.rifles ? '<div class="dim">Nothing destroyed yet</div>' : ''}</div>`;
+    }
+    if (u.passenger) {
+      const p = u.passenger;
+      h += `<div class="row"><span class="dim">Carrying:</span> ${p.def.name} (${Math.ceil(p.hp)} men)</div>`;
+    }
+    el.innerHTML = h;
+  } else {
+    const groups = new Map();
+    for (const s of sel) groups.set(s.def.name, (groups.get(s.def.name) || 0) + 1);
+    const sups = sel.filter(x => !L.isTruck(x) && !x.def.static && x.weapons.length), allOn = sups.length && sups.every(x => x.autoSup);
+    const avgAmmo = sel.reduce((a, x) => a + L.ammoFrac(x), 0) / sel.length;
+    let h = `<div class="ph"><b>${sel.length} units selected</b> <span class="dim">ammo ${Math.round(avgAmmo * 100)}%</span><span class="btns">${sups.length ? `<button data-act="autosup" class="${allOn ? 'on' : ''}">Auto-resupply: ${allOn ? 'On' : 'Off'}</button>` : ''}${sel.some(UI.isArty) ? `<button data-act="cb" class="${sel.filter(UI.isArty).every(x => x.cbFire) ? 'on' : ''}">Counter-battery (Z)</button>` : ''}${sel.some(UI.isArty) ? `<button data-act="autoarty" class="${sel.filter(UI.isArty).every(x => x.autoArty) ? 'on' : ''}">Auto fire (J)</button>` : ''}<button data-act="stance">Cycle stance</button><button data-act="unload">Unload all</button><button data-act="stop">Stop</button></span></div><div class="grid">`;
+    for (const [n, c] of groups) h += `<span class="chip">${c}× ${n}</span>`;
+    el.innerHTML = h + '</div>';
+  }
+};
+UI.onPanel = function (e) {
+  const b = e.target.closest('button'); if (!b) return;
+  e.preventDefault();
+  const sel = UI.liveSel();
+  if (b.dataset.act === 'stance') UI.cycleStance(sel);
+  if (b.dataset.act === 'unload') UI.unload(sel);
+  if (b.dataset.act === 'stop') for (const u of sel) { if (!u.routed) { u.orders = []; u.path = null; } }
+  if (b.dataset.act === 'depot') L.establish(sel);
+  if (b.dataset.act === 'autosup') UI.toggleAutoSup(sel);
+  if (b.dataset.act === 'autoarty') UI.toggleAutoArty(sel);
+  if (b.dataset.act === 'cb') UI.toggleCB(sel);
+  if (b.dataset.act === 'bridge') UI.bridgeMode(sel);
+  if (b.dataset.act === 'heliok') { const deps = sel.filter(u => u.def.depot), v = !deps[0].noHeli; for (const u of deps) u.noHeli = v; G.msg(v ? 'Helicopters will not rearm at this depot' : 'Helicopters may rearm at this depot'); }
+  if (b.dataset.act === 'kills') { UI.showKills = !UI.showKills; UI.renderPanel(); return; }
+  if (b.dataset.act === 'autolog') { const v = !sel.find(L.isTruck).autoLog; for (const u of sel) if (L.isTruck(u)) { u.autoLog = v; if (!v && u.orders[0] && u.orders[0].t === 'logi') { u.orders = []; u.path = null; } } G.msg('Auto supply runs ' + (v ? 'on' : 'off')); }
+  UI.panelT = 0;
+};
+// bridge laying: the span runs from near the vehicle out through the cursor
+UI.BRIDGE_REACH = 300;
+UI.bridger = sel => sel.find(u => u.bridges > 0 && !(u.orders[0] && u.orders[0].t === 'bridge'));
+UI.bridgeMode = function (sel) {
+  if (!UI.bridger(sel)) { G.msg(sel.some(u => u.def.bridge) ? 'This vehicle has already laid its bridge' : 'Select a bridge layer to lay a bridge'); return; }
+  UI.mode = 'bridge'; G.msg('Click where the bridge should go (within 300 m): it runs from the vehicle out through the cursor');
+};
+UI.bridgeAt = function (sel, wx, wy) {
+  const u = UI.bridger(sel); if (!u) return null;
+  const ang = Math.atan2(wy - u.y, wx - u.x), d = U.dist(u.x, u.y, wx, wy);
+  const ok = d <= UI.BRIDGE_REACH && wx > 0 && wy > 0 && wx < T.WX && wy < T.WY;
+  return { u, x: wx, y: wy, ang, ok };
+};
+UI.isArty = u => u.weapons.some(s => s.w.ind && s.w.k !== 'SMOKE');
+UI.toggleAutoArty = function (sel) {
+  const a = sel.filter(UI.isArty);
+  if (!a.length) { G.msg('No selected unit has indirect fire'); return; }
+  const v = !a.every(u => u.autoArty);
+  for (const u of a) { u.autoArty = v; if (!v && u.orders[0] && u.orders[0].auto) { u.orders = []; } }
+  G.msg(`Artillery auto fire ${v ? 'on — idle guns engage visible targets in range' : 'off'} (${a.length})`);
+};
+UI.toggleCB = function (sel) {
+  const a = sel.filter(UI.isArty);
+  if (!a.length) { G.msg('No selected unit has indirect fire'); return; }
+  const v = !a.every(u => u.cbFire);
+  for (const u of a) u.cbFire = v;
+  const radar = G.units.some(r => r.alive && r.side === G.player && r.def.radar);
+  G.msg(`Counter-battery fire ${v ? 'on — guns answer enemy artillery your radar locates, before any other fire mission' + (radar ? '' : ' (you have no counter-battery radar yet)') : 'off'} (${a.length})`);
+};
+UI.toggleAutoSup = function (sel) {
+  const s = sel.filter(u => !L.isTruck(u) && !u.def.static && u.weapons.length);
+  if (!s.length) return;
+  const v = !s.every(u => u.autoSup);
+  for (const u of s) u.autoSup = v;
+  G.msg(`Auto-resupply ${v ? 'on' : 'off'} (${s.length} unit${s.length > 1 ? 's' : ''})` + (v && !L.depots(G.player).length ? ' — you have no supply depot yet' : ''));
+};
+UI.cycleStance = sel => { if (!sel.length) return; const n = (sel[0].stance + 1) % 3; for (const u of sel) u.stance = n; G.msg('Stance: ' + ['Fire at will', 'Return fire only', 'Hold fire'][n]); };
+UI.unload = sel => { for (const u of sel) { const p = G.unload(u); if (p) u.orders = u.orders.filter(o => o.t !== 'move' || true); } };
+
+// ---- mouse ----
+UI.unitAt = function (mx, my) {
+  const s = R.iconSize(), w = s * 1.5;
+  let best = null, bd = 1e9;
+  const groups = UI.collapsedGroups(), hidden = new Set();
+  for (const g of groups) {
+    for (const u of g.members) hidden.add(u);
+    const [sx, sy] = R.w2s(g.x, g.y);
+    if (Math.abs(mx - sx) <= w / 2 + 5 && Math.abs(my - sy) <= s / 2 + 5) {
+      const d = Math.hypot(mx - sx, my - sy);
+      if (d < bd) { bd = d; best = g.lead; }
+    }
+  }
+  for (const u of G.units) {
+    if (!u.alive || u.mountedIn || hidden.has(u)) continue;
+    if (u.side !== G.player && !u.visible[G.player]) continue;
+    let [sx, sy] = R.w2s(u.x, u.y);
+    if (u.isHeli) sy -= s * 1.1;
+    if (Math.abs(mx - sx) <= w / 2 + 2 && Math.abs(my - sy) <= s / 2 + 2) {
+      const d = Math.hypot(mx - sx, my - sy);
+      if (d < bd) { bd = d; best = u; }
+    }
+  }
+  return best;
+};
+UI.onDown = function (e) {
+  if (UI.keys.alt) UI.altOther = true; // Alt+click is not a tap
+  const m = UI.mouse; m.x = e.clientX; m.y = e.clientY;
+  if (e.button === 1) { e.preventDefault(); UI.mid = { x: e.clientX, y: e.clientY, cx: G.cam.x, cy: G.cam.y }; return; }
+  if (e.button === 2) { UI.startLine(e, 'normal'); return; }
+  if (e.button !== 0) return;
+  if (UI.mode === 'attack' || UI.mode === 'fast' || UI.mode === 'reverse') { UI.startLine(e, UI.mode); return; }
+  if (UI.mode === 'area') { const [wx, wy] = R.s2w(e.clientX, e.clientY); UI.area = { wx, wy }; return; } // press = 250 m area, drag = set its radius
+  if (UI.mode) { UI.modeClick(e.clientX, e.clientY, e.shiftKey); return; }
+  m.down = true; m.bx = e.clientX; m.by = e.clientY; m.drag = false;
+};
+UI.onMove = function (e) {
+  const m = UI.mouse; m.x = e.clientX; m.y = e.clientY;
+  [m.wx, m.wy] = R.s2w(m.x, m.y);
+  if (UI.mid) { G.cam.x = UI.mid.cx - (e.clientX - UI.mid.x) / G.cam.z; G.cam.y = UI.mid.cy - (e.clientY - UI.mid.y) / G.cam.z; }
+  if (m.down && Math.hypot(m.x - m.bx, m.y - m.by) > 5) m.drag = true;
+  if (UI.line && Math.hypot(m.x - UI.line.sx, m.y - UI.line.sy) > 12) UI.line.drag = true;
+};
+// press = order at a point; press and drag = form a line along the drag
+UI.startLine = function (e, mode) {
+  if (mode === 'normal' && UI.mode) { UI.rightClick(e); return; }
+  const sel = UI.liveSel();
+  const t = UI.unitAt(e.clientX, e.clientY);
+  // clicking a unit (attack target, transport to board) never starts a line
+  if (!sel.length || t) { if (mode === 'normal') UI.rightClick(e); else UI.modeClick(e.clientX, e.clientY, e.shiftKey); return; }
+  const [wx, wy] = R.s2w(e.clientX, e.clientY);
+  UI.line = { sx: e.clientX, sy: e.clientY, wx, wy, mode, button: e.button, drag: false, seed: 1 + Math.floor(Math.random() * 1e9) };
+};
+UI.endLine = function (e) {
+  const l = UI.line; UI.line = null;
+  if (!l.drag) {
+    const ev = { clientX: l.sx, clientY: l.sy, shiftKey: e.shiftKey };
+    if (l.mode === 'normal') UI.rightClick(ev); else UI.modeClick(l.sx, l.sy, e.shiftKey);
+    return;
+  }
+  const [wx, wy] = R.s2w(e.clientX, e.clientY);
+  G.issueLine(UI.liveSel(), l.wx, l.wy, wx, wy, l.mode, e.shiftKey, UI.lineShape || 0, l.seed);
+  if (l.mode !== 'normal' && !e.shiftKey) UI.mode = null;
+};
+UI.areaR = a => { const [x, y] = R.s2w(UI.mouse.x, UI.mouse.y), d = Math.hypot(x - a.wx, y - a.wy); return d * G.cam.z < 12 ? 250 : U.clamp(d, 60, 2000); };
+UI.onUp = function (e) {
+  const m = UI.mouse;
+  if (e.button === 1) { UI.mid = null; return; }
+  if (UI.line && e.button === UI.line.button) { UI.endLine(e); return; }
+  if (UI.area && e.button === 0) {
+    const a = UI.area; UI.area = null;
+    G.issueArea(UI.liveSel(), a.wx, a.wy, UI.areaR(a), e.shiftKey);
+    G.fx({ k: 'ping', x: a.wx, y: a.wy, life: 0.8, col: '#ff5a3a' });
+    if (!e.shiftKey) UI.mode = null;
+    return;
+  }
+  if (e.button !== 0 || !m.down) return;
+  m.down = false;
+  if (m.drag) {
+    m.drag = false;
+    const x0 = Math.min(m.bx, m.x), x1 = Math.max(m.bx, m.x), y0 = Math.min(m.by, m.y), y1 = Math.max(m.by, m.y);
+    const inBox = (x, y) => { const [sx, sy] = R.w2s(x, y); return sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1; };
+    const groups = UI.collapsedGroups(), hidden = new Set();
+    let picked = [];
+    for (const g of groups) { for (const u of g.members) hidden.add(u); if (inBox(g.x, g.y)) picked = picked.concat(g.members); }
+    picked = picked.concat(G.units.filter(u => u.alive && !u.mountedIn && u.side === G.player && !hidden.has(u) && inBox(u.x, u.y)));
+    UI.sel = e.shiftKey ? [...new Set(UI.sel.concat(picked))] : picked;
+    UI.inspect = null;
+  } else UI.clickSelect(m.x, m.y, e.shiftKey);
+  UI.panelT = 0;
+};
+UI.clickSelect = function (mx, my, shift) {
+  const u = UI.unitAt(mx, my);
+  const now = performance.now();
+  const dbl = u && now - UI.lastClick < 320 && UI.lastClickUnit === u;
+  UI.lastClick = now; UI.lastClickUnit = u;
+  if (u && u.side === G.player) {
+    if (dbl) {
+      UI.sel = G.units.filter(x => {
+        if (!x.alive || x.mountedIn || x.side !== G.player || x.def !== u.def) return false;
+        const [sx, sy] = R.w2s(x.x, x.y);
+        return sx >= 0 && sy >= 0 && sx <= R.W && sy <= R.H;
+      });
+    } else {
+      // collapsed group: the click selects the whole group (which opens it);
+      // open group: the click selects just that unit, so it can be moved on its own
+      const open = u.grp && UI.groupOpen(u.grp);
+      const pick = open ? [u] : UI.expandGroups([u]);
+      if (shift) UI.sel = UI.sel.includes(u) ? UI.sel.filter(x => !pick.includes(x)) : [...new Set(UI.sel.concat(pick))];
+      else UI.sel = pick;
+    }
+    UI.inspect = null;
+  } else if (u) { UI.inspect = u; if (!shift) UI.sel = []; }
+  else if (!shift) { UI.sel = []; UI.inspect = null; }
+};
+UI.rightClick = function (e) {
+  if (UI.mode) { UI.mode = null; UI.placing = null; UI.borrow = false; return; }
+  const sel = UI.liveSel(); if (!sel.length) return;
+  const [wx, wy] = R.s2w(e.clientX, e.clientY);
+  const t = UI.unitAt(e.clientX, e.clientY);
+  if (G.phase === 'battle' && t && t.side !== G.player) { G.order(sel, { t: 'attack', target: t }, e.shiftKey); return; }
+  if (t && t.side === G.player && t.def.cat === 'TRN' && !t.passenger) {
+    const inf = sel.find(u => u.isInf);
+    if (inf) {
+      if (G.phase === 'deploy') { t.passenger = inf; inf.mountedIn = t; UI.deselect(inf); return; }
+      G.order([inf], { t: 'board', target: t }, e.shiftKey);
+      const rest = sel.filter(u => u !== inf);
+      if (rest.length) G.issueMove(rest, wx, wy, 'normal', e.shiftKey);
+      return;
+    }
+  }
+  // right-click a group (its icon or any member) with ungrouped units selected: they join it
+  if (t && t.side === G.player && t.grp) {
+    const add = sel.filter(u => !u.grp && u.side === G.player);
+    if (add.length) {
+      for (const u of add) u.grp = t.grp;
+      const n = G.units.filter(u => u.alive && u.grp === t.grp).length;
+      G.msg(`Added ${add.length} unit${add.length > 1 ? 's' : ''} to the group (${n} units now)`);
+      return;
+    }
+  }
+  G.issueMove(sel, wx, wy, 'normal', e.shiftKey);
+};
+UI.modeClick = function (mx, my, shift) {
+  const [wx, wy] = R.s2w(mx, my);
+  const m = UI.mode;
+  if (m === 'place') {
+    const pd = DEFS[UI.placing];
+    if (!G.inDeploy(G.player, wx, wy, pd)) { G.msg(pd.type === 'boat' && G.inDeploy(G.player, wx, wy) ? 'Boats go on the water' : pd.type === 'boat' ? 'Place boats on water inside your deployment zone' : 'Place units inside your deployment zone'); return; }
+    if (!G.placeOK(DEFS[UI.placing], wx, wy)) { G.msg(T.steepAt(wx, wy) >= 2 ? 'Cliffs: nothing can stand there' : 'Too steep for vehicles: place it on gentler ground'); return; }
+    const k = UI.placing, bw = !!UI.borrow;
+    const nu = G.buy(k, G.player, wx, wy, bw);
+    if (!nu) G.msg(bw ? (G.borrowLeft(G.player, k) <= 0 ? 'The neighbouring fronts have none left to lend' : 'Not enough points') : G.avail(G.player, k) <= 0 ? 'None left in your orbat' : 'Not enough points');
+    else if (bw) G.msg(`${pd.name} borrowed from a neighbouring front for ${nu.paid} pts`);
+    UI.shopAfford();
+    const more = bw ? G.borrowLeft(G.player, k) > 0 : G.avail(G.player, k) > 0;
+    if (!shift || G.sides[G.player].pts < G.buyCost(pd, bw) || !more) { UI.mode = null; UI.placing = null; UI.borrow = false; }
+    return;
+  }
+  const sel = UI.liveSel();
+  if (!sel.length) { UI.mode = null; return; }
+  if (m === 'bridge') {
+    const b = UI.bridgeAt(sel, wx, wy);
+    if (!b) { UI.mode = null; return; }
+    if (!b.ok) { G.msg('Too far: place the bridge within 300 m of the vehicle'); return; }
+    if (G.phase === 'deploy') { G.msg('Bridges can be laid once the battle starts'); return; }
+    G.order([b.u], { t: 'bridge', x: b.x, y: b.y, ang: b.ang }, shift);
+    UI.mode = null;
+    return;
+  }
+  if (m === 'attack') {
+    const t = UI.unitAt(mx, my);
+    if (t && t.side !== G.player) G.order(sel, { t: 'attack', target: t }, shift);
+    else G.issueMove(sel, wx, wy, 'attack', shift);
+  } else if (m === 'fast' || m === 'reverse') G.issueMove(sel, wx, wy, m, shift);
+  else if (m === 'fire' || m === 'smoke') {
+    const smoke = m === 'smoke';
+    const arty = sel.filter(u => u.weapons.some(s => s.w.ind && (s.w.k === 'SMOKE') === smoke));
+    if (!arty.length) G.msg(smoke ? 'No selected unit can fire smoke' : 'No selected unit has indirect fire');
+    else { G.order(arty, { t: 'fire', x: wx, y: wy, smoke }, shift); G.fx({ k: 'ping', x: wx, y: wy, life: 0.8, col: '#ffaa33' }); }
+  }
+  if (!shift) UI.mode = null;
+};
+UI.onWheel = function (e) {
+  e.preventDefault();
+  // while dragging an order: scroll through formation shapes (kept for the next drag)
+  if (UI.line) {
+    const n = G.SHAPES.length; UI.lineShape = ((UI.lineShape || 0) + (e.deltaY > 0 ? 1 : n - 1)) % n; UI.line.drag = true;
+    return;
+  }
+  const [wx, wy] = R.s2w(e.clientX, e.clientY);
+  const minZ = Math.min(R.W / T.WX, R.H / T.WY) * 0.8;
+  G.cam.z = U.clamp(G.cam.z * Math.pow(1.0015, -e.deltaY), minZ, 4);
+  G.cam.x = wx - (e.clientX - R.W / 2) / G.cam.z;
+  G.cam.y = wy - (e.clientY - R.H / 2) / G.cam.z;
+};
+UI.onMini = function (e, order) {
+  const r = UI.mm.getBoundingClientRect();
+  const x = (e.clientX - r.left) / r.width * T.WX, y = (e.clientY - r.top) / r.height * T.WY;
+  if (order) { const sel = UI.liveSel(); if (sel.length) G.issueMove(sel, x, y, 'normal', e.shiftKey); return; }
+  G.cam.x = x; G.cam.y = y;
+};
+
+// ---- keyboard ----
+UI.onKey = function (e) {
+  const k = e.key.toLowerCase();
+  if (e.target.tagName === 'INPUT') return;
+  if (typeof ORBUI !== 'undefined' && ORBUI.isOpen()) { if (e.key === 'Escape') ORBUI.close(); return; }
+  if (MENU.pauseOpen()) { if (e.key === 'Escape') MENU.closePause(); return; }
+  UI.keys[k] = true;
+  // Alt: hold to show grouped units, tap to toggle that view on/off (preventDefault keeps Electron's menu bar from taking focus)
+  if (k === 'alt') { e.preventDefault(); if (!e.repeat) { UI.altDown = performance.now(); UI.altOther = false; } return; }
+  if (UI.keys.alt) UI.altOther = true;
+  const sel = UI.liveSel();
+  if (k === ' ') { e.preventDefault(); if (G.phase === 'battle') G.paused = !G.paused; return; }
+  // number row: 1 slower, 2 faster
+  if ((e.code === 'Digit1' || e.code === 'Numpad1' || e.code === 'Digit2' || e.code === 'Numpad2') && !e.ctrlKey) {
+    G.speedIdx = U.clamp(G.speedIdx + (e.code.endsWith('2') ? 1 : -1), 0, G.SPEEDS.length - 1); G.paused = false;
+    G.msg(`Speed ${G.speed()}×`);
+    return;
+  }
+  if (e.key === 'F1' || k === '?') { e.preventDefault(); UI.toggleHelp(); return; }
+  if (k === 'escape') {
+    if (document.getElementById('help').style.display === 'block') UI.toggleHelp(false);
+    else if (UI.mode) { UI.mode = null; UI.placing = null; UI.borrow = false; }
+    else if (UI.sel.length || UI.inspect) { UI.sel = []; UI.inspect = null; }
+    else MENU.openPause();
+    return;
+  }
+  if (k === 'v') { if (sel.length) UI.losTool = true; else if (!UI.cursorLos) { UI.cursorLos = true; UI.cl = null; } return; }
+  if (k === 'q') { if (!UI.cursorLos) { UI.cursorLos = true; UI.cl = null; } return; }
+  if (k === 'b') { UI.viewshed = !UI.viewshed; UI.vs = null; UI.vsT = 0; return; }
+  if (k === '+' || k === '=') { G.speedIdx = Math.min(G.SPEEDS.length - 1, G.speedIdx + 1); return; }
+  if (k === '-' || k === '_') { G.speedIdx = Math.max(0, G.speedIdx - 1); return; }
+  if (k === 'c' && sel.length) { UI.centerOn(sel); return; }
+  if ((k === 'delete' || k === 'backspace') && G.phase === 'deploy') { for (const u of sel) G.sell(u); UI.sel = []; return; }
+  if (!sel.length) return;
+  if (k === 'e') UI.mode = 'attack';
+  else if (k === 'f') UI.mode = 'fast';
+  else if (k === 'p') UI.mode = 'area';
+  else if (k === 'r') UI.mode = 'reverse';
+  else if (k === 't') UI.mode = 'fire';
+  else if (k === 'y') UI.mode = 'smoke';
+  else if (k === 'u') UI.unload(sel);
+  else if (k === 'h') UI.cycleStance(sel);
+  else if (k === 'x') { for (const u of sel) if (!u.routed) { u.orders = []; u.path = null; } }
+  else if (k === 'l') UI.autoBoard(sel);
+  else if (k === 'g') UI.toggleGroup(sel);
+  else if (k === 'k') L.establish(sel);
+  else if (k === 'n') UI.toggleAutoSup(sel);
+  else if (k === 'j') UI.toggleAutoArty(sel);
+  else if (k === 'z') UI.toggleCB(sel);
+  else if (k === 'o') UI.bridgeMode(sel);
+  else if (k === 'tab') { e.preventDefault(); }
+};
+UI.autoBoard = function (sel) {
+  const taken = new Set();
+  for (const u of sel) {
+    if (!u.isInf) continue;
+    let best = null, bd = 400;
+    for (const t of G.units) {
+      if (!t.alive || t.side !== G.player || t.def.cat !== 'TRN' || t.passenger || taken.has(t)) continue;
+      const d = U.dist(u.x, u.y, t.x, t.y);
+      if (d < bd) { bd = d; best = t; }
+    }
+    if (best) {
+      taken.add(best);
+      if (G.phase === 'deploy') { best.passenger = u; u.mountedIn = best; UI.deselect(u); }
+      else G.order([u], { t: 'board', target: best }, false);
+    }
+  }
+};
+UI.centerOn = function (units) {
+  let x = 0, y = 0; for (const u of units) { x += u.x; y += u.y; }
+  G.cam.x = x / units.length; G.cam.y = y / units.length;
+};
+UI.toggleHelp = function (force) {
+  const h = document.getElementById('help');
+  const show = force != null ? force : h.style.display !== 'block';
+  h.style.display = show ? 'block' : 'none';
+};
+
+// ---- per-frame ----
+UI.computeViewshed = function (u) {
+  const CS = 50, N = T.WX / CS, NY = T.WY / CS;
+  if (!UI.vsCanvas) { UI.vsCanvas = document.createElement('canvas'); UI.vsCanvas.width = N; UI.vsCanvas.height = NY; }
+  const ctx = UI.vsCanvas.getContext('2d'), img = ctx.createImageData(N, NY), d = img.data;
+  const eye = u.eyeH(), r = u.def.optics;
+  for (let j = 0; j < NY; j++) for (let i = 0; i < N; i++) {
+    const cx = (i + 0.5) * CS, cy = (j + 0.5) * CS, dd = Math.hypot(cx - u.x, cy - u.y);
+    let a;
+    if (dd > r) a = 190;
+    else { const t = LOS.ray(u.x, u.y, eye, cx, cy, T.heightAt(cx, cy) + 2.5, G.smokes, 15); a = t >= 1 ? 0 : 140; }
+    const o = (j * N + i) * 4; d[o] = 5; d[o + 1] = 8; d[o + 2] = 20; d[o + 3] = a;
+  }
+  ctx.putImageData(img, 0, 0);
+  UI.vs = { cv: UI.vsCanvas, uid: u.id, x: u.x, y: u.y, t: performance.now() };
+};
+// ---- cursor LoS: viewshed from the mouse + range rings of the player's direct-fire weapons ----
+UI.orbatRings = function () {
+  const tally = new Map();
+  const add = w => { if (!w.rg || w.ind) return; const t = tally.get(w.n) || { n: w.n, rg: w.rg, c: 0 }; t.c++; tally.set(w.n, t); };
+  for (const u of G.units) {
+    if (!u.alive || u.side !== G.player) continue;
+    for (const s of u.weapons) add(s.w);
+  }
+  UI.ringsFromShop = !tally.size;
+  if (!tally.size) { // nothing deployed yet: use the most common weapons in this side's shop
+    for (const d of G.rosterDefs(G.player)) for (const [wk] of d.weapons) if (W[wk]) add(W[wk]);
+  }
+  const ws = [...tally.values()].sort((a, b) => a.rg - b.rg);
+  const rings = [];
+  for (const w of ws) {
+    const last = rings[rings.length - 1];
+    if (last && w.rg - last.min <= 60) { last.rg = Math.max(last.rg, w.rg); last.c += w.c; last.ws.push(w); }
+    else rings.push({ rg: w.rg, min: w.rg, c: w.c, ws: [w] });
+  }
+  // keep the most common ranges (max 6), always keeping the longest
+  let keep = rings.slice().sort((a, b) => b.c - a.c).slice(0, 6);
+  if (rings.length && !keep.includes(rings[rings.length - 1])) keep[keep.length - 1] = rings[rings.length - 1];
+  keep.sort((a, b) => a.rg - b.rg);
+  for (const r of keep) {
+    r.ws.sort((a, b) => b.c - a.c);
+    r.label = `${r.rg} m · ` + r.ws.slice(0, 2).map(w => w.n).join(', ') + (r.ws.length > 2 ? ` +${r.ws.length - 2}` : '');
+  }
+  if (!keep.length) return [{ rg: 2000, label: '2000 m' }];
+  return keep;
+};
+UI.computeCursorLos = function (ox, oy) {
+  const rings = UI.orbatRings();
+  const R = Math.min(4200, rings[rings.length - 1].rg + 150);
+  const NA = 540, ST = 10, NS = Math.ceil(R / ST);
+  const vis = new Uint8Array(NA * NS); // 1 visible, 0 blocked, 2 off-map
+  const eye = T.heightAt(ox, oy) + 3, TGT = 2.5;
+  const smokes = G.smokes.map(s => ({ x: s.x, y: s.y, r2: s.r * s.r, top: T.heightAt(s.x, s.y) + LOS.SMOKE_H }));
+  for (let a = 0; a < NA; a++) {
+    const ang = a / NA * Math.PI * 2, ca = Math.cos(ang), sa = Math.sin(ang);
+    let maxS = -Infinity, fd = 0, td = 0;
+    for (let i = 1; i < NS; i++) {
+      const d = i * ST, x = ox + ca * d, y = oy + sa * d;
+      if (x < 0 || y < 0 || x >= T.WX || y >= T.WY) { vis.fill(2, a * NS + i, a * NS + NS); break; }
+      const g = T.heightAt(x, y);
+      if ((g + TGT - eye) / d >= maxS) vis[a * NS + i] = 1;
+      let oh = g;
+      const ty = T.typeAt(x, y);
+      // canopy only counts toward depth where it rises above the current horizon:
+      // sight lines to anything still visible further out pass over lower treetops
+      if (ty === T.FOREST) { if ((g + LOS.FOREST_H - eye) / d >= maxS) fd += ST; if (fd > LOS.FOREST_DEPTH) oh = g + LOS.FOREST_H; }
+      else if (ty === T.TOWN) { if ((g + LOS.TOWN_H - eye) / d >= maxS) td += ST; if (td > LOS.TOWN_DEPTH) oh = g + LOS.TOWN_H; }
+      for (const s of smokes) if ((x - s.x) ** 2 + (y - s.y) ** 2 < s.r2) oh = Math.max(oh, s.top);
+      const sl = (oh - eye) / d; if (sl > maxS) maxS = sl;
+    }
+  }
+  // rasterise the polar result into a 20 m grid canvas around the cursor
+  const CS = 20, N = Math.ceil(2 * R / CS);
+  if (!UI.clCanvas) UI.clCanvas = document.createElement('canvas');
+  const cv = UI.clCanvas; if (cv.width !== N) { cv.width = cv.height = N; }
+  const ctx = cv.getContext('2d'), img = ctx.createImageData(N, N), px = img.data;
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const dx = (i + 0.5) * CS - R, dy = (j + 0.5) * CS - R, dd = Math.hypot(dx, dy);
+    if (dd > R) continue;
+    let a = Math.round((Math.atan2(dy, dx) / (Math.PI * 2)) * NA); a = ((a % NA) + NA) % NA;
+    const si = Math.min(NS - 1, Math.round(dd / ST));
+    const v = si === 0 ? 1 : vis[a * NS + si];
+    const o = (j * N + i) * 4;
+    if (v === 1) { px[o] = 120; px[o + 1] = 255; px[o + 2] = 120; px[o + 3] = 38; }
+    else if (v === 0) { px[o] = 60; px[o + 1] = 0; px[o + 2] = 8; px[o + 3] = 165; }
+  }
+  ctx.putImageData(img, 0, 0);
+  UI.cl = { x: ox, y: oy, R, cv, ground: T.typeAt(ox, oy), rings, vis, NA, NS, ST, t: performance.now(), nUnits: G.units.length };
+};
+UI.update = function (dt) {
+  // camera pan
+  const sp = 900 / G.cam.z * dt, k = UI.keys, m = UI.mouse;
+  let dx = 0, dy = 0;
+  const typing = document.activeElement && document.activeElement.tagName === 'INPUT';
+  if (k['arrowleft'] || (k['a'] && !typing)) dx -= 1; if (k['arrowright'] || (k['d'] && !typing)) dx += 1;
+  if (k['arrowup'] || (k['w'] && !typing)) dy -= 1; if (k['arrowdown'] || (k['s'] && !typing)) dy += 1;
+  if (m.inside && document.hasFocus() && !UI.mid) {
+    if (m.x >= R.W - 4) dx += 1; if (m.y <= 2) dy -= 1; if (m.y >= R.H - 3) dy += 1;
+  }
+  G.cam.x = U.clamp(G.cam.x + dx * sp, 0, T.WX); G.cam.y = U.clamp(G.cam.y + dy * sp, 0, T.WY);
+  [m.wx, m.wy] = R.s2w(m.x, m.y);
+  // cursor LoS (hold Q)
+  if (UI.cursorLos && m.inside) {
+    const cl = UI.cl, now = performance.now();
+    if (!cl || (now - cl.t > 60 && (U.dist(cl.x, cl.y, m.wx, m.wy) > 6 || cl.nUnits !== G.units.length)) || (G.smokes.length && now - cl.t > 500))
+      UI.computeCursorLos(U.clamp(m.wx, 0, T.WX - 1), U.clamp(m.wy, 0, T.WY - 1));
+  }
+  // viewshed
+  if (UI.viewshed) {
+    const u = UI.liveSel()[0];
+    if (!u) UI.vs = null;
+    else if (!UI.vs || UI.vs.uid !== u.id || (performance.now() - UI.vs.t > 700 && (U.dist(u.x, u.y, UI.vs.x, UI.vs.y) > 15 || G.smokes.length))) UI.computeViewshed(u);
+  }
+  UI.panelT -= dt;
+  if (UI.panelT <= 0) { UI.panelT = 0.2; UI.renderPanel(); UI.renderTop(); }
+  UI.shopT -= dt;
+  if (UI.shopT <= 0) { UI.shopT = 0.5; UI.shopAfford(); }
+  // hint
+  const hint = document.getElementById('cmdhint');
+  let txt = UI.mode === 'place' && UI.borrow ? 'PLACE BORROWED UNIT (double price, from a neighbouring front): click inside your deployment zone (Shift = keep placing, right-click = cancel)' : UI.mode ? MODE_HINT[UI.mode] : G.phase === 'deploy' ? 'DEPLOYMENT — buy units and place them in the blue zone. Right-click inside the zone repositions; right-click outside it, or Shift+right-click, plans moves for when the battle starts (E/F/R/T work too, X clears). Press START BATTLE when ready.' : G.paused ? 'PAUSED (Space)' : '';
+  if (UI.losTool) txt = 'LINE-OF-SIGHT TOOL — from selected unit to cursor';
+  if (UI.cursorLos) {
+    txt = 'LINE OF SIGHT FROM CURSOR — green = visible, red = hidden by hills, trees or towns; rings = your weapon ranges (bright where visible)' + (UI.ringsFromShop ? ' — no units yet, so rings show common ranges from your shop' : '');
+    const gt = UI.cl && UI.cl.ground;
+    if (gt === T.FOREST) txt = 'CURSOR IS INSIDE WOODS — a unit here only sees about 70 m through the trees. Move the cursor to the treeline or open ground.';
+    else if (gt === T.TOWN) txt = 'CURSOR IS INSIDE A TOWN — a unit here only sees about 45 m through the buildings. Move the cursor to the edge of town.';
+  }
+  hint.textContent = txt; hint.style.display = txt ? 'block' : 'none';
+  // log
+  const now = performance.now();
+  document.getElementById('log').innerHTML = G.msgs.filter(x => now - x.t < 9000)
+    .map(x => `<div class="${x.side === 'B' ? 'side-b' : x.side === 'R' ? 'side-r' : ''}" style="opacity:${U.clamp(1 - (now - x.t - 7000) / 2000, 0, 1)}">${x.text}</div>`).join('');
+};
+UI.renderTop = function () {
+  const b = G.sides.B, r = G.sides.R, me = G.sides[G.player];
+  if (G.spectate) { // spectating: both sides' points
+    document.getElementById('tPts').innerHTML = `<span class="side-b">${Math.floor(b.pts)}</span> : <span class="side-r">${Math.floor(r.pts)}</span>`;
+    document.getElementById('tInc').textContent = 'spectating';
+  } else {
+    document.getElementById('tPts').textContent = Math.floor(me.pts);
+    document.getElementById('tInc').textContent = G.phase === 'battle' ? `+${Math.round(me.income * 10) / 10}/s` : '';
+  }
+  if (G.mode === 'conquest') {
+    document.getElementById('tScoreLbl').textContent = 'Zones';
+    document.getElementById('tScoreB').textContent = T.zones.filter(z => z.owner === 'B').length;
+    document.getElementById('tScoreR').textContent = T.zones.filter(z => z.owner === 'R').length;
+    document.getElementById('tGoal').textContent = T.zones.length + (G.holdSide ? ` · ${G.spectate ? (G.holdSide === 'B' ? 'BLUFOR wins' : 'REDFOR wins') : G.holdSide === G.player ? 'victory' : 'defeat'} in ${Math.floor((G.HOLD - G.holdT) / 60)}:${String((G.HOLD - G.holdT) % 60).padStart(2, '0')}` : '');
+  } else {
+    document.getElementById('tScoreB').textContent = b.score;
+    document.getElementById('tScoreR').textContent = r.score;
+    document.getElementById('tGoal').textContent = G.VICTORY;
+  }
+  document.getElementById('tTime').textContent = G.phase === 'deploy' ? 'DEPLOY' : (G.TIME_LIMIT === Infinity ? U.fmtTime(G.time) : U.fmtTime(G.TIME_LIMIT - G.time));
+  document.getElementById('tKills').textContent = G.spectate ? `BLUFOR lost ${b.lossPts} · REDFOR lost ${r.lossPts}` : `Destroyed ${me.killPts} · Lost ${me.lossPts}`;
+  document.getElementById('btnStart').style.display = G.phase === 'deploy' ? '' : 'none';
+  document.getElementById('speedBox').style.display = G.phase === 'deploy' ? 'none' : '';
+  document.querySelectorAll('[data-speed]').forEach(x => x.classList.toggle('on', +x.dataset.speed === G.speedIdx && !G.paused));
+  document.getElementById('btnPause').classList.toggle('on', G.paused);
+};
+// after-action report: equipment destroyed / lost by type, infantry casualties as rifles
+UI.losses = function (side) {
+  const S = G.sides[side], lost = { ...S.lost };
+  let rifles = S.rifles;
+  // men lost from squads that are still in the fight
+  for (const u of G.units) if (u.alive && u.side === side && u.isInf) rifles += Math.max(0, u.def.hp - Math.ceil(Math.max(0, u.hp) - 1e-6));
+  const rows = Object.entries(lost).map(([k, n]) => ({ name: DEFS[k].name, cat: DEFS[k].cat, n, cost: DEFS[k].cost * n }))
+    .sort((a, b) => CATS.findIndex(c => c[0] === a.cat) - CATS.findIndex(c => c[0] === b.cat) || b.cost - a.cost);
+  return { rows, rifles, crew: S.crew, pts: S.lossPts };
+};
+UI.lossTable = function () {
+  const col = (side, title) => {
+    const L = UI.losses(side);
+    const items = L.rows.map(r => `<tr><td>${r.name}</td><td class="n">${r.n}</td></tr>`).join('');
+    return `<div class="lcol"><h3 class="${side === 'B' ? 'side-b' : 'side-r'}">${title}</h3><table>
+      <tr class="rifles"><td>Rifles (infantry casualties)</td><td class="n">${L.rifles}</td></tr>
+      <tr class="rifles"><td>Crew (vehicle casualties)</td><td class="n">${L.crew}</td></tr>
+      ${items || '<tr><td class="dim">No vehicles lost</td><td></td></tr>'}
+      <tr class="tot"><td>Total value</td><td class="n">${L.pts} pts</td></tr></table></div>`;
+  };
+  if (G.spectate) return `<div class="losses">${col('B', 'BLUFOR losses')}${col('R', 'REDFOR losses')}</div>`;
+  const me = G.player || 'B', foe = me === 'B' ? 'R' : 'B';
+  return `<div class="losses">${col(foe, 'Enemy destroyed')}${col(me, 'Own losses')}</div>`;
+};
+UI.showEnd = function () {
+  const el = document.getElementById('endscreen');
+  const w = G.winner;
+  const t = w === 'draw' ? 'DRAW' : G.spectate ? (w === 'B' ? 'BLUFOR WINS' : 'REDFOR WINS') : w === G.player ? 'VICTORY' : 'DEFEAT';
+  el.innerHTML = `<div class="endbox"><h1 class="${w === 'B' ? 'side-b' : w === 'R' ? 'side-r' : ''}">${t}</h1>
+    <p>${G.mode === 'conquest' ? `Zones held — BLUFOR ${T.zones.filter(z => z.owner === 'B').length} : ${T.zones.filter(z => z.owner === 'R').length} REDFOR` : `Score — BLUFOR ${G.sides.B.score} : ${G.sides.R.score} REDFOR`}</p>
+    ${UI.lossTable()}
+    <button onclick="MENU.reloadWith(true, true)">New battle (new map)</button>
+    <button onclick="MENU.reloadWith(true, false)">Rematch (same map)</button>
+    <button onclick="MENU.reloadWith(false, false)">Main menu</button>
+    <button onclick="document.getElementById('endscreen').style.display='none'">Look at battlefield</button></div>`;
+  el.style.display = 'flex';
+};

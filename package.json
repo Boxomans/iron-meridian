@@ -1,0 +1,16 @@
+{
+  "name": "iron-meridian",
+  "productName": "Iron Meridian",
+  "version": "0.1.0",
+  "description": "Cold War real-time tactics game",
+  "main": "electron-main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "package": "electron-packager . \"Iron Meridian\" --platform=win32 --arch=x64 --out=build --overwrite --asar --ignore=^/build --ignore=^/launcher --ignore=\\.exe$ --ignore=^/\\.claude --ignore=^/tools --ignore=^/node_modules --ignore=^/package-lock\\.json"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "electron": "^45.8.1"
+  }
+}
