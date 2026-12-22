@@ -7,7 +7,11 @@
     last = ts;
     if (G.phase === 'battle' && !G.paused) {
       let simDt = realDt * G.speed();
-      while (simDt > 1e-6) { const st = Math.min(simDt, 1 / 30); G.step(st); simDt -= st; }
+      // at high speeds with a big battle, stop stepping once 25 ms of this frame is spent: the battle runs a little
+      // slower than the chosen speed instead of the screen stuttering
+      const t0 = performance.now();
+      G.behind = false;
+      while (simDt > 1e-6) { const st = Math.min(simDt, 1 / 30); G.step(st); simDt -= st; if (simDt > 1e-6 && performance.now() - t0 > 25) { G.behind = true; break; } }
     } else {
       for (const e of G.effects) e.t += realDt;
       G.effects = G.effects.filter(e => e.t < e.life);
@@ -24,6 +28,7 @@
     Path.init();
     R.init();
     UI.init();
+    A.setup();
     G.cam.z = Math.max(0.18, R.H / 4000 * 1.3);
     G.cam.x = G.spectate ? T.WX / 2 : G.player === 'B' ? 1150 : T.WX - 1150; G.cam.y = T.WY / 2;
     if (G.spectate) { G.cam.z = Math.max(0.12, Math.min(R.W / T.WX, R.H / T.WY) * 0.95); document.getElementById('shop').style.display = 'none'; document.getElementById('btnStart').style.display = 'none'; G.startBattle(); }

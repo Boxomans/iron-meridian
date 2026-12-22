@@ -10,7 +10,8 @@ const LOS = { FOREST_H: 14, TOWN_H: 11, FOREST_DEPTH: 70, TOWN_DEPTH: 45, SMOKE_
 LOS.ray = function (ax, ay, ah, bx, by, bh, smokes, stepLen) {
   const dx = bx - ax, dy = by - ay, d = Math.hypot(dx, dy);
   if (d < 1) return 1;
-  const step = stepLen || T.CELL * 0.8;
+  // 8 m samples, coarser on long rays (at most ~150 samples: 20 m at 3 km) so long sight lines stay cheap
+  const step = stepLen || Math.max(T.CELL * 0.8, d / 150);
   const n = Math.ceil(d / step), sl = d / n;
   let block = 1, fd = 0, td = 0;
   for (let i = 1; i < n; i++) {
@@ -36,6 +37,15 @@ LOS.ray = function (ax, ay, ah, bx, by, bh, smokes, stepLen) {
   }
   return block;
 };
+// unit-to-unit sight is asked for by spotting, targeting and firing many times a second: a result is reused for
+// 0.6 s while neither end has moved more than 12 m
+LOS.cache = new Map(); LOS.pruneT = 0;
 LOS.between = function (a, b) {
-  return LOS.ray(a.x, a.y, a.eyeH(), b.x, b.y, b.topH(), G.smokes) >= 1;
+  const now = G.time || 0, k = a.id * 1048576 + b.id, c = LOS.cache.get(k);
+  if (c && now >= c.t && now - c.t < 0.6 && Math.abs(c.ax - a.x) + Math.abs(c.ay - a.y) < 12 && Math.abs(c.bx - b.x) + Math.abs(c.by - b.y) < 12) return c.v;
+  const v = LOS.ray(a.x, a.y, a.eyeH(), b.x, b.y, b.topH(), G.smokes) >= 1;
+  if (c) { c.t = now; c.v = v; c.ax = a.x; c.ay = a.y; c.bx = b.x; c.by = b.y; }
+  else LOS.cache.set(k, { t: now, v, ax: a.x, ay: a.y, bx: b.x, by: b.y });
+  if (now - LOS.pruneT > 5 || now < LOS.pruneT) { LOS.pruneT = now; for (const [kk, cc] of LOS.cache) if (now - cc.t > 1 || now < cc.t) LOS.cache.delete(kk); }
+  return v;
 };

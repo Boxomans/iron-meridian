@@ -40,21 +40,22 @@ UI.offStation = u => { const st = UI.station(u); return !!st && (U.dist(u.x, u.y
 UI.collapsedGroups = function () {
   const by = new Map();
   for (const u of G.units) {
-    if (!u.grp || !u.alive || u.mountedIn || u.side !== G.player) continue;
+    // planes never fold into a group icon: they don't keep to a spot, so the icon would sit where none of them is
+    if (!u.grp || !u.alive || u.mountedIn || u.side !== G.player || u.def.plane) continue;
     if (!by.has(u.grp)) by.set(u.grp, []);
     by.get(u.grp).push(u);
   }
   const out = [];
   for (const [id, m] of by) {
     if (m.length < 2 || UI.groupOpen(id)) continue;
-    // the icon sits where the group is meant to be (its line), if every member has a station; otherwise at the average position
-    let x = 0, y = 0; const sts = m.map(UI.station);
-    if (sts.every(Boolean)) for (const st of sts) { x += st.x; y += st.y; }
-    else for (const u of m) { x += u.x; y += u.y; }
+    // the icon sits on the group's formation spot (where it was last sent); only a group never sent anywhere shows at its average position
+    let x = 0, y = 0, n = 0; const sp = G.grpSpot[id];
+    if (sp) { x = sp.x; y = sp.y; n = 1; }
+    else for (const u of m) { x += u.x; y += u.y; n++; }
     const count = new Map(); for (const u of m) count.set(u.def, (count.get(u.def) || 0) + 1);
     const def = [...count.entries()].sort((a, b) => b[1] - a[1])[0][0];
     const lead = m.find(u => u.def === def);
-    out.push({ id, members: m, x: x / m.length, y: y / m.length, lead, same: count.size === 1, off: m.filter(UI.offStation).length });
+    out.push({ id, members: m, x: x / n, y: y / n, lead, same: count.size === 1, off: m.filter(UI.offStation).length });
   }
   return out;
 };
@@ -69,7 +70,16 @@ UI.toggleGroup = function (sel) {
     if (ids.size) G.msg('Group split up');
     return;
   }
-  const id = UI.nextGrp++;
+  // adding to a group keeps its number and formation spot (the largest group's, if several are merged); a new group
+  // takes the lowest number no other unit is using
+  const old = [...new Set(sel.map(u => u.grp).filter(Boolean))].sort((a, b) => sel.filter(u => u.grp === b).length - sel.filter(u => u.grp === a).length)[0];
+  // (only if the whole of that group is in the selection: picking part of a group makes a new one)
+  let id = old && G.units.every(u => !u.alive || u.grp !== old || sel.includes(u)) ? old : 0;
+  if (!id) {
+    const used = new Set(G.units.filter(u => u.alive && u.grp && u.side === G.player && !sel.includes(u)).map(u => u.grp));
+    id = 1; while (used.has(id)) id++;
+    delete G.grpSpot[id];
+  }
   for (const u of sel) u.grp = id;
   G.msg(`Grouped ${sel.length} units (moves at the slowest unit's speed). Press G again to split.`);
 };
@@ -136,13 +146,16 @@ UI.renderShop = function () {
   document.querySelectorAll('#shopTabs button').forEach(b => { b.classList.toggle('on', b.dataset.cat === UI.shopCat); b.style.display = cats.has(b.dataset.cat) ? '' : 'none'; });
   const order = Object.fromEntries(NATIONS.map((n, i) => [n.id, i]));
   const defs = G.rosterDefs(G.player).filter(d => d.cat === UI.shopCat).sort((a, b) => (order[a.nation] ?? 99) - (order[b.nation] ?? 99));
-  const many = new Set(defs.map(d => d.nation)).size > 1;
+  // units every navy shares (supply boats) have no nation: they carry the force's main one
+  const cnt = {}; for (const d of G.rosterDefs(G.player)) if (d.nation) cnt[d.nation] = (cnt[d.nation] || 0) + 1;
+  const mainNat = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a])[0], natOf = d => d.nation || mainNat;
+  const many = new Set(defs.map(natOf)).size > 1 || defs.some(d => !d.nation) && new Set(G.rosterDefs(G.player).map(d => d.nation).filter(Boolean)).size > 1;
   document.querySelector('.shophead .dim').textContent = '— ' + (G.player === 'B' ? 'BLUFOR' : 'REDFOR');
   document.getElementById('shopList').innerHTML = defs.map(d => {
     const tr = d.transport ? DEFS[d.transport] : null;
     const main = d.weapons.map(w => W[w[0]].n).slice(0, 2).join(', ') || (d.radar ? 'Counter-battery radar' : 'unarmed');
     const left = G.avail(G.player, d.key);
-    return `<div class="card${left <= 0 ? ' gone' : ''}" data-key="${d.key}" title="${left <= 0 && G.borrowLeft(G.player, d.key) > 0 ? 'Shift-click to borrow from a neighbouring front at double price' : ''}"><div class="cn">${many && d.nation ? `<span class="ntag">${NATION[d.nation].short}</span>` : ''}${d.name}<span class="cc">${left < Infinity ? `<span class="left">×${left}</span> ` : ''}<span class="price">${G.totalCost(d)}</span></span></div>
+    return `<div class="card${left <= 0 ? ' gone' : ''}" data-key="${d.key}" title="${left <= 0 && G.borrowLeft(G.player, d.key) > 0 ? 'Shift-click to borrow from a neighbouring front at double price' : ''}"><div class="cn"><span class="cnm">${many && natOf(d) && NATION[natOf(d)] ? `<span class="ntag">${NATION[natOf(d)].short}</span>` : ''}${d.name}</span><span class="cc">${left < Infinity ? `<span class="left">×${left}</span> ` : ''}<span class="price">${G.totalCost(d)}</span></span></div>
       <div class="cs">${tr ? '+ ' + tr.name + ' · ' : ''}${main}</div></div>`;
   }).join('');
   UI.shopAfford();
@@ -167,14 +180,15 @@ UI.weaponRow = function (w, ammo, max) {
   // range text in the colour of the weapon's ring on the map
   const ring = t => w.k === 'SMOKE' ? t : `<span style="color:${R.ringCol(w)}" title="${R.ringKind(w)} range ring">${t}</span>`;
   const rng = w.ind ? `${ring((w.rg / 1000).toFixed(1) + ' km ind.')} · ${w.sal ? `salvo of ${w.sal}` : `${Math.round(60 / w.rt)}/min, then ${(60 / w.rs).toFixed(1).replace('.0', '')}/min`}` : [w.rg ? ring(w.rg + ' m') : '', w.rh ? `<span class="aa" title="anti-air range ring (dashed)">${w.rh} m AA</span>` : ''].filter(Boolean).join(' / ');
-  const stat = w.k === 'SMOKE' ? 'smoke' : w.k === 'AA' ? `dmg ${w.he}` : `AP ${w.ap || 0} · HE ${w.he || 0}`;
+  const r2 = v => +(+(v || 0)).toFixed(2);
+  const stat = w.k === 'SMOKE' ? 'smoke' : w.k === 'AA' ? `dmg ${r2(w.he)}` : `AP ${r2(w.ap)} · HE ${r2(w.he)}`;
   const am = ammo != null ? `<span class="${ammo === 0 ? 'bad' : ammo < max * 0.25 ? 'warn' : ''}">${ammo}/${max}</span>` : w.am;
   return `<tr><td>${w.n}</td><td>${rng}</td><td>${stat}</td><td>${am}</td></tr>`;
 };
 UI.defHTML = function (d) {
   const a = d.armor;
   let h = `<b>${d.name}</b> <span class="dim">${d.nation ? NATION[d.nation].name + ' · ' : ''}${CATS.find(c => c[0] === d.cat)[1]} · ${G.totalCost(d)} pts</span><br>`;
-  h += `<span class="dim">Armor F/S/R/T</span> ${a.join('/')} · <span class="dim">Optics</span> ${OPTICS_NAME[d.optics]} · <span class="dim">Stealth</span> ${d.stealth} · <span class="dim">Speed</span> ${d.speed} km/h<br>`;
+  h += `<span class="dim">Armor F/S/R/T</span> ${a.join('/')} · <span class="dim">Optics</span> ${(OPTICS_NAME[d.optics] || (d.optics / 1000).toFixed(1) + ' km')} · <span class="dim">Stealth</span> ${d.stealth} · <span class="dim">Speed</span> ${d.speed} km/h<br>`;
   if (d.cmd) h += '<span class="good">Command unit — captures zones</span><br>';
   if (d.radar) h += `<span class="good">Counter-battery radar (${d.radar / 1000} km): locates enemy guns and mortars when they fire, while stationary. Turn on Counter-battery (Z) on your artillery to answer automatically.</span><br>`;
   if (d.supply) h += `<span class="good">Supply: ${d.supply}</span><br>`;
@@ -195,13 +209,14 @@ UI.renderPanel = function () {
     const d = u.def, own = u.side === G.player;
     const hpT = d.type === 'inf' ? `${Math.ceil(u.hp)}/${d.hp} men` : `${u.hp.toFixed(1)}/${d.hp}`;
     const K = u.kills || { units: {}, rifles: 0 }, nK = Object.values(K.units).reduce((a, b) => a + b, 0);
-    let h = `<div class="ph"><b class="${u.side === 'B' ? 'side-b' : 'side-r'}">${d.name}</b> <span class="dim">${CATS.find(c => c[0] === d.cat)?.[1] || 'Transport'}</span>`;
+    let h = `<div class="ph"><b class="${u.side === 'B' ? 'side-b' : 'side-r'}">${G.uname(u)}</b> <span class="dim">${CATS.find(c => c[0] === d.cat)?.[1] || 'Transport'}</span>`;
     if (u.weapons.length) h += ` <button data-act="kills" class="kbtn${UI.showKills ? ' on' : ''}" title="What this unit has destroyed">kills ${nK}${K.rifles ? ` · ${K.rifles} rifles` : ''} ${UI.showKills ? '▴' : '▾'}</button>`;
     if (own) {
       let b = '';
       if (d.depotKit) b += '<button data-act="depot" class="primary">Establish depot (K)</button>';
       if (d.depot) b += `<button data-act="heliok" class="${u.noHeli ? '' : 'on'}" title="Whether helicopters land and rearm at this depot">Helicopters: ${u.noHeli ? 'Not here' : 'Rearm here'}</button>`;
       if (L.isTruck(u)) b += `<button data-act="autolog" class="${u.autoLog ? 'on' : ''}">Auto supply runs: ${u.autoLog ? 'On' : 'Off'}</button>`;
+      else if (d.plane) b += `<button data-act="cas" class="${u.pl.cas ? 'on' : ''}" title="Strike any spotted enemy, keeping clear of known AA (dashed red rings)">Auto CAS: ${u.pl.cas ? 'On' : 'Off'}</button>`;
       else if (!d.static && u.weapons.length) b += `<button data-act="autosup" class="${u.autoSup ? 'on' : ''}">Auto-resupply: ${u.autoSup ? 'On' : 'Off'}</button>`;
       if (u.bridges > 0) b += '<button data-act="bridge" class="primary">Lay bridge (O)</button>';
       if (UI.isArty(u)) b += `<button data-act="cb" class="${u.cbFire ? 'on' : ''}">Counter-battery (Z): ${u.cbFire ? 'On' : 'Off'}</button>`;
@@ -209,15 +224,18 @@ UI.renderPanel = function () {
       if (!d.static) b += `<button data-act="stance">${['Fire at will', 'Return fire', 'Hold fire'][u.stance]}</button>${u.passenger ? '<button data-act="unload">Unload (U)</button>' : ''}<button data-act="stop">Stop</button>`;
       h += `<span class="btns">${b}</span>`;
     }
-    h += `</div><div class="row"><span class="dim">HP</span> ${hpT} &nbsp; <span class="dim">Morale</span> <span class="${u.supp > 70 ? 'bad' : u.supp > 40 ? 'warn' : ''}">${u.state()} (${Math.round(u.supp)})</span> &nbsp; <span class="dim">Armor</span> ${d.armor.join('/')} &nbsp; <span class="dim">Optics</span> <span class="optring" title="spotting range — the faint dotted white ring">${OPTICS_NAME[d.optics]} (${d.optics} m)</span> &nbsp; <span class="dim">Terrain</span> ${T.groundName(u.x, u.y)}, ${Math.round(T.heightAt(u.x, u.y))} m</div>`;
+    h += `</div><div class="row"><span class="dim">HP</span> ${hpT} &nbsp; <span class="dim">Morale</span> <span class="${u.supp > 70 ? 'bad' : u.supp > 40 ? 'warn' : ''}">${u.state()} (${Math.round(u.supp)})</span> &nbsp; <span class="dim">Armor</span> ${d.armor.join('/')} &nbsp; <span class="dim">Optics</span> <span class="optring" title="spotting range — the faint dotted white ring">${(OPTICS_NAME[d.optics] || (d.optics / 1000).toFixed(1) + ' km')} (${d.optics} m)</span> &nbsp; <span class="dim">Terrain</span> ${T.groundName(u.x, u.y)}, ${Math.round(T.heightAt(u.x, u.y))} m</div>`;
     if (d.supply) h += `<div class="row good">Supply remaining: ${Math.round(u.supply)}/${d.supply}${d.depot ? ` (+${L.DEPOT_REGEN}/s from the rear; rearms and repairs within 200 m)` : ''}</div>`;
+    if (d.depot) h += u.sab > 0 ? `<div class="row bad">Being sabotaged: ${Math.round(u.sab / L.SAB_T * 100)}% — drive off the enemy infantry within ${L.SAB_R} m</div>` : `<div class="row dim">Rifles can't hurt it: it takes explosives, shelling, or ${L.SAB_T} s of enemy infantry in among the crates</div>`;
     if (own && u.weapons.length) { const af = L.ammoFrac(u); h += `<div class="row"><span class="dim">Ammo</span> <span class="${af < L.LOW ? 'bad' : af < 0.6 ? 'warn' : ''}">${Math.round(af * 100)}%</span>${u.orders[0] && u.orders[0].t === 'resupply' ? ' <span class="warn">— heading to depot</span>' : ''}${u.orders[0] && u.orders[0].t === 'logi' ? (u.orders[0].refill ? ' <span class="dim">— refilling at depot</span>' : ` <span class="dim">— supplying ${u.orders[0].target.def.name}</span>`) : ''}</div>`; }
     if (u.orders[0] && u.orders[0].t === 'depot') h += `<div class="row warn">Setting up depot… ${Math.ceil(L.DEPOT_SETUP - u.orders[0].t0)} s</div>`;
     if (u.crossT != null) h += `<div class="row warn">Preparing to cross the river… ${Math.ceil(u.crossT)} s</div>`;
     else if (u.crossing) h += '<div class="row warn">Crossing the river</div>';
     if (d.cmd) h += '<div class="row good">Command unit — stand inside a zone to capture it</div>';
     if (d.radar) h += `<div class="row ${u.speedNow > 0.5 ? 'warn' : 'good'}">Counter-battery radar, ${d.radar / 1000} km — ${u.speedNow > 0.5 ? 'moving: radar off' : `tracking ${G.located[u.side].filter(e => G.time - e.t < 60).length} enemy batteries`}. Must be stationary.</div>`;
-    if (u.isHeli && own) h += u.alt < 1 ? `<div class="row warn">Landed — rearming (a full reload takes ${G.HELI_RELOAD} s); give any order to take off</div>`
+    if (d.plane && own) h += A.rows(u);
+    else if (d.balloon && own) h += A.balloonRows(u);
+    else if (u.isHeli && own) h += u.alt < 1 ? `<div class="row warn">Landed — rearming (a full reload takes ${G.HELI_RELOAD} s); give any order to take off</div>`
       : u.alt < 40 ? `<div class="row warn">${u.supNear && !u.orders.length ? 'Landing' : 'Taking off'} — cannot fire below 40 m</div>`
       : `<div class="row dim">Idle within 200 m of a supply unit or depot, it lands to rearm (${G.HELI_RELOAD} s for a full load) and can't fire while down</div>`;
     h += '<table>' + u.weapons.map(s => UI.weaponRow(s.w, s.ammo, s.max)).join('') + '</table>';
@@ -233,9 +251,9 @@ UI.renderPanel = function () {
   } else {
     const groups = new Map();
     for (const s of sel) groups.set(s.def.name, (groups.get(s.def.name) || 0) + 1);
-    const sups = sel.filter(x => !L.isTruck(x) && !x.def.static && x.weapons.length), allOn = sups.length && sups.every(x => x.autoSup);
+    const sups = sel.filter(x => !L.isTruck(x) && !x.def.static && !x.def.plane && x.weapons.length), planes = sel.filter(x => x.def.plane), allOn = sups.length && sups.every(x => x.autoSup);
     const avgAmmo = sel.reduce((a, x) => a + L.ammoFrac(x), 0) / sel.length;
-    let h = `<div class="ph"><b>${sel.length} units selected</b> <span class="dim">ammo ${Math.round(avgAmmo * 100)}%</span><span class="btns">${sups.length ? `<button data-act="autosup" class="${allOn ? 'on' : ''}">Auto-resupply: ${allOn ? 'On' : 'Off'}</button>` : ''}${sel.some(UI.isArty) ? `<button data-act="cb" class="${sel.filter(UI.isArty).every(x => x.cbFire) ? 'on' : ''}">Counter-battery (Z)</button>` : ''}${sel.some(UI.isArty) ? `<button data-act="autoarty" class="${sel.filter(UI.isArty).every(x => x.autoArty) ? 'on' : ''}">Auto fire (J)</button>` : ''}<button data-act="stance">Cycle stance</button><button data-act="unload">Unload all</button><button data-act="stop">Stop</button></span></div><div class="grid">`;
+    let h = `<div class="ph"><b>${sel.length} units selected</b> <span class="dim">ammo ${Math.round(avgAmmo * 100)}%</span><span class="btns">${planes.length ? `<button data-act="cas" class="${planes.every(x => x.pl.cas) ? 'on' : ''}">Auto CAS: ${planes.every(x => x.pl.cas) ? 'On' : 'Off'}</button>` : ''}${sups.length ? `<button data-act="autosup" class="${allOn ? 'on' : ''}">Auto-resupply: ${allOn ? 'On' : 'Off'}</button>` : ''}${sel.some(L.isTruck) ? (() => { const on = sel.filter(L.isTruck).every(x => x.autoLog); return `<button data-act="autolog" class="${on ? 'on' : ''}">Auto supply runs: ${on ? 'On' : 'Off'}</button>`; })() : ''}${sel.some(UI.isArty) ? `<button data-act="cb" class="${sel.filter(UI.isArty).every(x => x.cbFire) ? 'on' : ''}">Counter-battery (Z)</button>` : ''}${sel.some(UI.isArty) ? `<button data-act="autoarty" class="${sel.filter(UI.isArty).every(x => x.autoArty) ? 'on' : ''}">Auto fire (J)</button>` : ''}<button data-act="stance">Cycle stance</button><button data-act="unload">Unload all</button><button data-act="stop">Stop</button></span></div><div class="grid">`;
     for (const [n, c] of groups) h += `<span class="chip">${c}× ${n}</span>`;
     el.innerHTML = h + '</div>';
   }
@@ -249,12 +267,13 @@ UI.onPanel = function (e) {
   if (b.dataset.act === 'stop') for (const u of sel) { if (!u.routed) { u.orders = []; u.path = null; } }
   if (b.dataset.act === 'depot') L.establish(sel);
   if (b.dataset.act === 'autosup') UI.toggleAutoSup(sel);
+  if (b.dataset.act === 'cas') A.setCAS(sel);
   if (b.dataset.act === 'autoarty') UI.toggleAutoArty(sel);
   if (b.dataset.act === 'cb') UI.toggleCB(sel);
   if (b.dataset.act === 'bridge') UI.bridgeMode(sel);
   if (b.dataset.act === 'heliok') { const deps = sel.filter(u => u.def.depot), v = !deps[0].noHeli; for (const u of deps) u.noHeli = v; G.msg(v ? 'Helicopters will not rearm at this depot' : 'Helicopters may rearm at this depot'); }
   if (b.dataset.act === 'kills') { UI.showKills = !UI.showKills; UI.renderPanel(); return; }
-  if (b.dataset.act === 'autolog') { const v = !sel.find(L.isTruck).autoLog; for (const u of sel) if (L.isTruck(u)) { u.autoLog = v; if (!v && u.orders[0] && u.orders[0].t === 'logi') { u.orders = []; u.path = null; } } G.msg('Auto supply runs ' + (v ? 'on' : 'off')); }
+  if (b.dataset.act === 'autolog') { const v = !sel.filter(L.isTruck).every(x => x.autoLog); for (const u of sel) if (L.isTruck(u)) { u.autoLog = v; if (!v && u.orders[0] && u.orders[0].t === 'logi') { u.orders = []; u.path = null; } } G.msg('Auto supply runs ' + (v ? 'on' : 'off')); }
   UI.panelT = 0;
 };
 // bridge laying: the span runs from near the vehicle out through the cursor
@@ -266,9 +285,16 @@ UI.bridgeMode = function (sel) {
 };
 UI.bridgeAt = function (sel, wx, wy) {
   const u = UI.bridger(sel); if (!u) return null;
-  const ang = Math.atan2(wy - u.y, wx - u.x), d = U.dist(u.x, u.y, wx, wy);
-  const ok = d <= UI.BRIDGE_REACH && wx > 0 && wy > 0 && wx < T.WX && wy < T.WY;
-  return { u, x: wx, y: wy, ang, ok };
+  // bridges lie along the terrain grid, horizontal or vertical, snapped to whole cells: whichever way crosses the
+  // water more directly (the least water to span) at the cursor; on dry ground, the way the cursor points from the vehicle
+  const C = T.CELL, half = T.BRIDGE_L / 2;
+  const at = a => G.bridgeSnap(wx, wy, a);
+  const wet = a => { const p = at(a); let n = 0; for (let t = -half + C / 2; t < half; t += C) if (T.wetAt(p.x + (a === 0 ? t : 0), p.y + (a === 0 ? 0 : t))) n++; return n; };
+  const wh = wet(0), wv = wet(Math.PI / 2);
+  const ang = wh && wv ? (wh <= wv ? 0 : Math.PI / 2) : wh ? 0 : wv ? Math.PI / 2 : (Math.abs(wx - u.x) >= Math.abs(wy - u.y) ? 0 : Math.PI / 2);
+  const p = at(ang), d = U.dist(u.x, u.y, p.x, p.y);
+  const ok = d <= UI.BRIDGE_REACH && p.x > half && p.y > half && p.x < T.WX - half && p.y < T.WY - half;
+  return { u, x: p.x, y: p.y, ang, ok };
 };
 UI.isArty = u => u.weapons.some(s => s.w.ind && s.w.k !== 'SMOKE');
 UI.toggleAutoArty = function (sel) {
@@ -287,7 +313,7 @@ UI.toggleCB = function (sel) {
   G.msg(`Counter-battery fire ${v ? 'on — guns answer enemy artillery your radar locates, before any other fire mission' + (radar ? '' : ' (you have no counter-battery radar yet)') : 'off'} (${a.length})`);
 };
 UI.toggleAutoSup = function (sel) {
-  const s = sel.filter(u => !L.isTruck(u) && !u.def.static && u.weapons.length);
+  const s = sel.filter(u => !L.isTruck(u) && !u.def.static && !u.def.plane && u.weapons.length);
   if (!s.length) return;
   const v = !s.every(u => u.autoSup);
   for (const u of s) u.autoSup = v;
@@ -444,8 +470,10 @@ UI.modeClick = function (mx, my, shift) {
   const m = UI.mode;
   if (m === 'place') {
     const pd = DEFS[UI.placing];
-    if (!G.inDeploy(G.player, wx, wy, pd)) { G.msg(pd.type === 'boat' && G.inDeploy(G.player, wx, wy) ? 'Boats go on the water' : pd.type === 'boat' ? 'Place boats on water inside your deployment zone' : 'Place units inside your deployment zone'); return; }
-    if (!G.placeOK(DEFS[UI.placing], wx, wy)) { G.msg(T.steepAt(wx, wy) >= 2 ? 'Cliffs: nothing can stand there' : 'Too steep for vehicles: place it on gentler ground'); return; }
+    if (pd.plane && !A.fields(G.player).length) { G.msg('Place an airfield first: planes are bought onto it'); return; }
+    if (pd.airfield && !G.inDeploy(G.player, wx, wy, pd)) { G.msg('Place the airfield on land in your rear area (the dotted zone, which reaches off the map)'); return; }
+    if (!pd.plane && !G.inDeploy(G.player, wx, wy, pd)) { G.msg(pd.type === 'boat' && G.inDeploy(G.player, wx, wy) ? 'Boats go on the water' : pd.type === 'boat' ? 'Place boats on water inside your deployment zone' : 'Place units inside your deployment zone'); return; }
+    if (!pd.plane && !G.placeOK(DEFS[UI.placing], wx, wy)) { G.msg(T.steepAt(wx, wy) >= 2 ? 'Cliffs: nothing can stand there' : 'Too steep for vehicles: place it on gentler ground'); return; }
     const k = UI.placing, bw = !!UI.borrow;
     const nu = G.buy(k, G.player, wx, wy, bw);
     if (!nu) G.msg(bw ? (G.borrowLeft(G.player, k) <= 0 ? 'The neighbouring fronts have none left to lend' : 'Not enough points') : G.avail(G.player, k) <= 0 ? 'None left in your orbat' : 'Not enough points');
@@ -487,7 +515,7 @@ UI.onWheel = function (e) {
     return;
   }
   const [wx, wy] = R.s2w(e.clientX, e.clientY);
-  const minZ = Math.min(R.W / T.WX, R.H / T.WY) * 0.8;
+  const minZ = Math.min(R.W / (T.WX + 2 * A.M), R.H / (T.WY + 2 * A.M)) * 0.8;
   G.cam.z = U.clamp(G.cam.z * Math.pow(1.0015, -e.deltaY), minZ, 4);
   G.cam.x = wx - (e.clientX - R.W / 2) / G.cam.z;
   G.cam.y = wy - (e.clientY - R.H / 2) / G.cam.z;
@@ -677,7 +705,8 @@ UI.update = function (dt) {
   if (m.inside && document.hasFocus() && !UI.mid) {
     if (m.x >= R.W - 4) dx += 1; if (m.y <= 2) dy -= 1; if (m.y >= R.H - 3) dy += 1;
   }
-  G.cam.x = U.clamp(G.cam.x + dx * sp, 0, T.WX); G.cam.y = U.clamp(G.cam.y + dy * sp, 0, T.WY);
+  const cb = G.ext ? A.box : { x0: 0, y0: 0, x1: T.WX, y1: T.WY };
+  G.cam.x = U.clamp(G.cam.x + dx * sp, cb.x0, cb.x1); G.cam.y = U.clamp(G.cam.y + dy * sp, cb.y0, cb.y1);
   [m.wx, m.wy] = R.s2w(m.x, m.y);
   // cursor LoS (hold Q)
   if (UI.cursorLos && m.inside) {
@@ -720,7 +749,13 @@ UI.renderTop = function () {
     document.getElementById('tPts').textContent = Math.floor(me.pts);
     document.getElementById('tInc').textContent = G.phase === 'battle' ? `+${Math.round(me.income * 10) / 10}/s` : '';
   }
-  if (G.mode === 'conquest') {
+  if (G.mode === 'annihilation') {
+    document.getElementById('tScoreLbl').textContent = 'Destroyed';
+    document.getElementById('tScoreB').textContent = Math.round(b.killPts);
+    document.getElementById('tScoreR').textContent = Math.round(r.killPts);
+    const w = G.wipeT && ['B', 'R'].find(s => G.wipeT[s] > 0);
+    document.getElementById('tGoal').textContent = w ? `${w === 'B' ? 'BLUFOR' : 'REDFOR'} wiped out in ${G.WIPE - G.wipeT[w]} s` : 'annihilation';
+  } else if (G.mode === 'conquest') {
     document.getElementById('tScoreLbl').textContent = 'Zones';
     document.getElementById('tScoreB').textContent = T.zones.filter(z => z.owner === 'B').length;
     document.getElementById('tScoreR').textContent = T.zones.filter(z => z.owner === 'R').length;
@@ -734,7 +769,8 @@ UI.renderTop = function () {
   document.getElementById('tKills').textContent = G.spectate ? `BLUFOR lost ${b.lossPts} · REDFOR lost ${r.lossPts}` : `Destroyed ${me.killPts} · Lost ${me.lossPts}`;
   document.getElementById('btnStart').style.display = G.phase === 'deploy' ? '' : 'none';
   document.getElementById('speedBox').style.display = G.phase === 'deploy' ? 'none' : '';
-  document.querySelectorAll('[data-speed]').forEach(x => x.classList.toggle('on', +x.dataset.speed === G.speedIdx && !G.paused));
+  UI.behindT = G.behind ? 1 : Math.max(0, (UI.behindT || 0) - 0.02);
+  document.querySelectorAll('[data-speed]').forEach(x => { const on = +x.dataset.speed === G.speedIdx && !G.paused; x.classList.toggle('on', on); x.classList.toggle('behind', on && UI.behindT > 0); if (x.dataset.t0 == null) x.dataset.t0 = x.title; x.title = on && UI.behindT > 0 ? 'Running slower than this: the battle is too big to simulate at this speed' : x.dataset.t0; });
   document.getElementById('btnPause').classList.toggle('on', G.paused);
 };
 // after-action report: equipment destroyed / lost by type, infantry casualties as rifles
@@ -766,7 +802,7 @@ UI.showEnd = function () {
   const w = G.winner;
   const t = w === 'draw' ? 'DRAW' : G.spectate ? (w === 'B' ? 'BLUFOR WINS' : 'REDFOR WINS') : w === G.player ? 'VICTORY' : 'DEFEAT';
   el.innerHTML = `<div class="endbox"><h1 class="${w === 'B' ? 'side-b' : w === 'R' ? 'side-r' : ''}">${t}</h1>
-    <p>${G.mode === 'conquest' ? `Zones held — BLUFOR ${T.zones.filter(z => z.owner === 'B').length} : ${T.zones.filter(z => z.owner === 'R').length} REDFOR` : `Score — BLUFOR ${G.sides.B.score} : ${G.sides.R.score} REDFOR`}</p>
+    <p>${G.mode === 'annihilation' ? `Destroyed (points) — BLUFOR ${Math.round(G.sides.B.killPts)} : ${Math.round(G.sides.R.killPts)} REDFOR` : G.mode === 'conquest' ? `Zones held — BLUFOR ${T.zones.filter(z => z.owner === 'B').length} : ${T.zones.filter(z => z.owner === 'R').length} REDFOR` : `Score — BLUFOR ${G.sides.B.score} : ${G.sides.R.score} REDFOR`}</p>
     ${UI.lossTable()}
     <button onclick="MENU.reloadWith(true, true)">New battle (new map)</button>
     <button onclick="MENU.reloadWith(true, false)">Rematch (same map)</button>

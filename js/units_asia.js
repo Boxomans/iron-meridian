@@ -130,7 +130,7 @@ HA('c_jp_t74sp', 'Type 74 105 mm SP Howitzer', 'JP', 'cw', 'ART', 60, { armor: [
 HA('c_jp_t75sp', 'Type 75 155 mm SP Howitzer', 'JP', 'cw', 'ART', 80, { armor: [2, 1, 1, 1], hp: 10, speed: 47, crew: 6, weapons: [['M185'], ['M185S'], ['M2HB']] });
 HA('c_jp_fh70', 'FH70 155 mm Howitzer', 'JP', 'cw', 'ART', 65, crew(8, [['M185'], ['M185S']], { transport: 'c_jp_truck' }));
 HA('c_jp_t75mrl', 'Type 75 130 mm MRL', 'JP', 'cw', 'ART', 100, { armor: [2, 1, 1, 1], hp: 9, speed: 53, crew: 3, weapons: [['T75MRL']] });
-HA('c_jp_t67avlb', 'Type 67 AVLB', 'JP', 'cw', 'SUP', 40, avlb({ armor: [6, 3, 2, 1], speed: 45 }));
+HA('c_jp_t67avlb', 'Type 67 AVLB', 'JP', 'cw', 'LOG', 40, avlb({ armor: [6, 3, 2, 1], speed: 45 }));
 HA('c_jp_pt11', 'PT-11 class torpedo boat', 'JP', 'cw', 'NAV', 70, boat({ hp: 7, speed: 75, crew: 28, weapons: [['TORP53', 4], ['BOFORS40'], ['BOFORS40']] }));
 HA('c_jp_pg', 'Mizutori-class patrol (subchaser)', 'JP', 'cw', 'NAV', 55, boat({ hp: 9, speed: 37, crew: 70, weapons: [['BOFORS40'], ['BOFORS40'], ['M2HB']] }));
 
@@ -224,7 +224,7 @@ HA('c_kp_d30', '122 mm D-30 (KPA)', 'KP', 'cw', 'ART', 48, crew(8, [['D30']], { 
 HA('c_kp_m46', '130 mm M-46 (KPA)', 'KP', 'cw', 'ART', 68, crew(8, [['M46_130']], { transport: 'c_kp_truck' }));
 HA('c_kp_koksan', '170 mm M1978 Koksan', 'KP', 'cw', 'ART', 120, { armor: [1, 1, 0, 0], hp: 10, speed: 40, optics: OP.poor, crew: 8, weapons: [['KOKSAN']] });
 HA('c_kp_bm21', 'BM-21 Grad (KPA)', 'KP', 'cw', 'ART', 105, truck({ speed: 70, crew: 3, weapons: [['GRAD']] }));
-HA('c_kp_mtu', 'MTU-55 (KPA)', 'KP', 'cw', 'SUP', 38, avlb({ armor: [9, 3, 2, 1], speed: 50 }));
+HA('c_kp_mtu', 'MTU-55 (KPA)', 'KP', 'cw', 'LOG', 38, avlb({ armor: [9, 3, 2, 1], speed: 50 }));
 HA('c_kp_osa', 'Osa I (Soju) missile boat', 'KP', 'cw', 'NAV', 90, boat({ hp: 9, speed: 70, crew: 30, weapons: [['P15'], ['AK230'], ['AK230']] }));
 HA('c_kp_sohung', 'Sohung missile boat', 'KP', 'cw', 'NAV', 70, boat({ hp: 5, speed: 72, crew: 19, weapons: [['P15', 2], ['M2M3']] }));
 HA('c_kp_shershen', 'Shershen torpedo boat (KPA)', 'KP', 'cw', 'NAV', 65, boat({ hp: 7, speed: 80, crew: 23, weapons: [['TORP53', 4], ['AK230'], ['AK230']] }));
@@ -260,7 +260,7 @@ HA('c_kr_kh178', '105 mm KH178', 'KR', 'cw', 'ART', 45, crew(8, [['L13'], ['L13S
 HA('c_kr_kh179', '155 mm KH179', 'KR', 'cw', 'ART', 62, crew(10, [['KH179'], ['M185S']], { transport: 'c_kr_truck' }));
 HA('c_kr_k55', 'K55 155 mm SP', 'KR', 'cw', 'ART', 85, { armor: [2, 1, 1, 1], hp: 10, speed: 56, crew: 6, weapons: [['M185'], ['M185S'], ['M2HB']] });
 HA('c_kr_k136', 'K136 Kooryong MRL', 'KR', 'cw', 'ART', 100, truck({ speed: 80, crew: 3, weapons: [['KOORYONG']] }));
-HA('c_kr_avlb', 'M48 AVLB (ROK)', 'KR', 'cw', 'SUP', 42, avlb({ armor: [7, 3, 2, 1], speed: 48 }));
+HA('c_kr_avlb', 'M48 AVLB (ROK)', 'KR', 'cw', 'LOG', 42, avlb({ armor: [7, 3, 2, 1], speed: 48 }));
 HA('c_kr_pkm', 'Chamsuri-class patrol boat (PKM)', 'KR', 'cw', 'NAV', 55, boat({ hp: 6, speed: 70, crew: 15, weapons: [['EMER30'], ['OERLIKON2'], ['M2HB']] }));
 HA('c_kr_paekku', 'Paek Ku-class missile gunboat (PSMM)', 'KR', 'cw', 'NAV', 110, boat({ hp: 10, speed: 74, crew: 32, weapons: [['STD_SSM'], ['OTO76'], ['EMER30']] }));
 HA('c_kr_ulsan', 'Patrol Killer (Dong Hae corvette)', 'KR', 'cw', 'NAV', 95, boat({ hp: 14, speed: 57, crew: 95, weapons: [['OTO76'], ['EMER30'], ['BOFORS40']] }));

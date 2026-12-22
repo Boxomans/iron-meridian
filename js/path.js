@@ -284,6 +284,8 @@ Path.straightOK = function (F, cap, a, b, minF, mv, amph) {
     if (f <= 0 || f < minF) return false;
     // the straight line must stay on terrain the unit can be on at full 10 m detail (no clipping the water beside a bridge)
     if (mv && !Path.subOK(mv, amph, U.clamp((y / T.CELL) | 0, 0, T.NY - 1) * T.NX + U.clamp((x / T.CELL) | 0, 0, T.NX - 1))) return false;
+    // (amphibians too: a shortcut may only touch water where the route itself is a water crossing, never the edge of a bridge)
+    if (mv && amph && Path.wet[c] !== 1 && T.wetAt(x, y)) return false;
   }
   return true;
 };

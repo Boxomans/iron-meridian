@@ -130,7 +130,7 @@ for (const o of ORB.BUILTIN) {
   o.units = o.units.split(/\s+/).filter(Boolean).map(s => { const [k, n] = s.split(':'); return [k, +n]; });
 }
 // how many of each unit an "all units" orbat allows
-ORB.defCount = d => d.cmd ? 6 : d.depotKit ? 3 : d.supply ? 8 : d.radar ? 2 : ({ INF: 16, SUP: 10, TNK: 12, REC: 8, AA: 8, ART: 8, HEL: 6 })[d.cat] || 6;
+ORB.defCount = d => d.cmd ? 6 : d.depotKit ? 3 : d.supply ? 8 : d.radar ? 2 : ({ INF: 16, SUP: 10, TNK: 12, REC: 8, AA: 8, ART: 8, HEL: 6, AIR: 4 })[d.cat] || 6;
 ORB.auto = function () {
   if (ORB._auto) return ORB._auto;
   const out = [];
@@ -159,34 +159,67 @@ ORB.byYearNation = function (list) {
   }
   return out;
 };
-ORB.all = () => ORB.BUILTIN.concat(ORB.auto(), ORB.custom());
+// air wings and naval forces are orbats of their own, added to a side next to its divisions: for every nation and era
+// that has them, an air wing (its planes, an airfield and AA to guard it), a surface task force (destroyers and cruisers)
+// and a coastal patrol flotilla (patrol and gun boats), the last two with the era's supply boats
+ORB.support = function () {
+  if (ORB._sup) return ORB._sup;
+  const out = [];
+  for (const e of ERAS) for (const n of NATIONS) {
+    const of = d => d.era === e.id && d.nation === n.id;
+    const divs = ORB.BUILTIN.filter(o => o.era === e.id && o.nation === n.id && o.year);
+    const year = divs.length ? Math.max(...divs.map(o => o.year)) : +(String(e.years).match(/(\d{4})\D*$/) || [0, 0])[1] || null;
+    const sup = HIST.filter(d => d.supBoat && d.era === e.id);
+    const mk = (kind, name, desc, units) => out.push({ id: `${kind}-${e.id}-${n.id}`, kind, name, nation: n.id, era: e.id, year, builtin: true, desc, units });
+    const planes = HIST.filter(d => d.plane && of(d));
+    if (planes.length) {
+      const aa = HIST.filter(d => d.cat === 'AA' && !d.plane && of(d)).slice(0, 1);
+      mk('air', `${n.name} Air Wing (${e.short})`, `A squadron-strength air wing: two of each of its ${planes.length} aircraft types, the airfield they fly from and AA guns to guard it.`,
+        planes.map(d => [d.key, 2]).concat([['b_airfield', 1]], aa.map(d => [d.key, 2])));
+    }
+    const ships = HIST.filter(d => d.warship && of(d));
+    if (ships.length) mk('navy', `${n.name} Surface Task Force (${e.short})`, 'Destroyers screening cruisers, out in the rear water area, with supply craft. They can only be placed on water, so on dry maps they go unused.',
+      ships.map(d => [d.key, d.warship === 'DD' ? 4 : d.warship === 'CL' ? 2 : 1]).concat(sup.map(d => [d.key, 2])));
+    const boats = HIST.filter(d => d.type === 'boat' && !d.warship && !d.supBoat && of(d));
+    if (boats.length) mk('coast', `${n.name} Coastal Patrol Flotilla (${e.short})`, 'Patrol and gun boats for rivers, lakes and coasts, with a supply craft. Placed on water only.',
+      boats.map(d => [d.key, 3]).concat(sup.map(d => [d.key, 1])));
+  }
+  return (ORB._sup = out);
+};
+ORB.all = () => ORB.BUILTIN.concat(ORB.support(), ORB.auto(), ORB.custom());
 ORB.get = id => ORB.all().find(o => o.id === id) || null;
 ORB.value = o => o.units.reduce((a, [k, n]) => a + (DEFS[k] ? G.totalCost(DEFS[k]) * n : 0), 0);
 ORB.count = o => o.units.reduce((a, [k, n]) => a + (DEFS[k] ? n : 0), 0);
 ORB.label = o => `${o.name}${o.year ? '' : ''}`;
 ORB.nations = ids => [...new Set(ids.map(ORB.get).filter(Boolean).map(o => o.nation))];
 // a side's deck from its orbats: key -> { max, used }; unlimited: every listed unit, no counts
-ORB.roster = function (ids, unlimited) {
+ORB.roster = function (ids, unlimited, count) {
   const m = new Map();
   for (const id of ids) {
     const o = ORB.get(id); if (!o) continue;
+    const mult = count ? count(id) : 1;  // several copies of the same orbat
     for (const [k, n] of o.units) {
       const d = DEFS[k]; if (!d || !d.buy || n <= 0) continue;
       const e = m.get(k) || { max: 0, used: 0 };
-      e.max = unlimited ? Infinity : e.max + n;
+      e.max = unlimited ? Infinity : e.max + n * mult;
       m.set(k, e);
     }
-    // a naval detachment rides along with every orbat: its nation's boats of that era, or its side's if the nation has none.
-    // They can only be placed on water, so on dry maps they simply go unused
+    if (o.kind) continue; // air wings and naval forces bring only what they list
     const side = (NATION[o.nation] || {}).home || 'B';
-    let boats = HIST.filter(d => d.type === 'boat' && d.era === o.era && d.nation === o.nation);
-    if (!boats.length) boats = HIST.filter(d => d.type === 'boat' && d.era === o.era && d.side === side);
-    for (const d of boats) { const e = m.get(d.key) || { max: 0, used: 0 }; e.max = unlimited ? Infinity : e.max + 2; m.set(d.key, e); }
     // and its engineers' bridge layers (two of them)
     let brs = HIST.filter(d => d.bridge && d.era === o.era && d.nation === o.nation);
     if (!brs.length) brs = HIST.filter(d => d.bridge && d.era === o.era && d.side === side).slice(0, 1);
-    for (const d of brs) { const e = m.get(d.key) || { max: 0, used: 0 }; e.max = unlimited ? Infinity : e.max + 2; m.set(d.key, e); }
+    for (const d of brs) { const e = m.get(d.key) || { max: 0, used: 0 }; e.max = unlimited ? Infinity : e.max + 2 * mult; m.set(d.key, e); }
+    const nat = HIST.some(d => d.plane && d.era === o.era && d.nation === o.nation) ? o.nation : ((o.era === 'ww2' && ORB.AIR_PROXY2[o.nation]) || (o.era === 'ecw' && ORB.AIR_PROXY50[o.nation]) || ORB.AIR_PROXY[o.nation]);
+    // observation balloons, in eras that flew them: its nation's (or its air ally's), two of each
+    { const bal = HIST.filter(d => d.balloon && d.era === o.era && (d.nation === o.nation || d.nation === nat));
+      for (const d of (bal.length ? bal : HIST.filter(d => d.balloon && d.era === o.era).slice(0, 1))) { const e = m.get(d.key) || { max: 0, used: 0 }; e.max = unlimited ? Infinity : e.max + 2 * mult; m.set(d.key, e); } }
   }
   return m;
 };
+ORB.AIR_PROXY = { OT: 'DE', HJ: 'UK', JP: 'FR', CA: 'UK', AU: 'UK', IT: 'FR', PL: 'UK', NZ: 'UK', IN: 'UK' };
+// 1950s air forces largely flew American or Soviet types
+ORB.AIR_PROXY50 = { KP: 'SU', CN: 'SU', KR: 'US', JP: 'US', FRG: 'US', IT: 'US', CA: 'UK', AU: 'UK', NZ: 'UK', IN: 'UK', PL: 'SU', CS: 'SU', GDR: 'SU', EG: 'SU', SY: 'SU', IQ: 'SU', IL: 'FR' };
+// WW2 allies flew each other's aircraft
+ORB.AIR_PROXY2 = { IT: 'DE', FR: 'US', PL: 'UK', CA: 'UK', AU: 'UK', NZ: 'UK', IN: 'UK', FI: 'DE', HU: 'DE', RO: 'DE', CN: 'US' };
 ORB.DEFAULT = { B: ['us1985armd'], R: ['su1985td'] };

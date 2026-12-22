@@ -31,10 +31,15 @@ G.avail = function (side, key) {
 G.rosterDefs = side => G.roster && G.roster[side] ? [...G.roster[side].keys()].map(k => DEFS[k]) : UNIT_LIST.filter(d => d.buy && d.side === side);
 // bridging: a span laid by a bridge-layer vehicle (one per vehicle)
 G.BRIDGE_TIME = 20;
+// a bridge centred near (wx, wy) along the terrain grid: horizontal (ang 0 / π) or vertical, on whole cells
+G.bridgeSnap = function (wx, wy, ang) {
+  const C = T.CELL;
+  return Math.abs(Math.cos(ang)) > 0.5 ? { x: Math.round(wx / C) * C, y: Math.floor(wy / C) * C + C / 2 } : { x: Math.floor(wx / C) * C + C / 2, y: Math.round(wy / C) * C };
+};
 G.layBridge = function (x, y, ang, by) {
   const box = T.layBridge(x, y, ang);
   Path.patch(box.x0, box.y0, box.x1, box.y1);
-  G.bridges.push({ x, y, ang, len: T.BRIDGE_L, w: T.BRIDGE_W, side: by ? by.side : null });
+  G.bridges.push({ x, y, ang, len: T.BRIDGE_L, w: T.BRIDGE_W, side: by ? by.side : null, baked: T.bakeBridge(x, y, ang) });
   if (by) { by.bridges--; if (by.side === G.player) G.msg(by.def.name + ': bridge laid'); }
   // routes planned before the bridge existed: plan again so units can use it
   for (const u of G.units) if (u.alive && u.path && !u.isHeli && u.def.move !== 'boat') u.path = null;
@@ -50,13 +55,16 @@ G.buyCost = (def, borrow) => G.totalCost(def) * (borrow ? G.BORROW_MULT : 1);
 G.buy = function (key, side, x, y, borrow) {
   const def = DEFS[key], c = G.buyCost(def, borrow);
   if (borrow ? G.avail(side, key) > 0 || G.borrowLeft(side, key) <= 0 : G.avail(side, key) <= 0) return null;
-  if (def.type !== 'heli' && ((T.typeAt(x, y) === T.WATER) !== (def.type === 'boat') || !G.placeOK(def, x, y))) return null;
+  let field = null;
+  if (def.plane) { field = A.fields(side)[0]; if (!field) return null; x = field.x; y = field.y; }
+  else if (def.type !== 'heli' && (G.waterAt(x, y) !== (def.type === 'boat') || !G.placeOK(def, x, y))) return null;
   if (G.sides[side].pts < c) return null;
   G.sides[side].pts -= c;
   const e = G.roster && G.roster[side] && G.roster[side].get(key);
   if (e) { if (borrow) e.borrowed = (e.borrowed || 0) + 1; else e.used++; }
   const u = G.spawn(key, side, x, y);
   u.paid = c; if (borrow) u.borrowed = true;
+  if (field) A.park(u, field);
   return u;
 };
 // can this unit be at (x,y)? false for water it can't cross (always true if it is already wading, so it can get out)
@@ -98,8 +106,9 @@ G.unload = function (tr) {
   p.x = U.clamp(tr.x - Math.cos(tr.heading) * 12, 2, T.WX - 2);
   p.y = U.clamp(tr.y - Math.sin(tr.heading) * 12, 2, T.WY - 2);
   p.heading = tr.heading; p.orders = []; p.path = null;
-  // an unarmed truck, tractor or limber that has dropped off its gun turns into a small supply carrier (shells for the gun it brought, and anyone nearby)
-  if (p.isInf && ['ART', 'SUP', 'AA'].includes(p.def.cat) && tr.def.type === 'veh' && !tr.def.weapons.length && !tr.def.supply) {
+  // an unarmed truck, tractor or limber that has dropped off its gun or its squad turns into a small supply carrier
+  // (shells for the gun it brought, ammunition for the infantry it carried, and anyone nearby)
+  if (p.isInf && tr.def.type === 'veh' && !tr.def.weapons.length && !tr.def.supply) {
     tr.def = G.towSupDef(tr.def); tr.supply = tr.def.supply;
   }
   return p;
@@ -132,9 +141,13 @@ G.issueArea = function (units, x, y, r, queue) {
   }
 };
 // move preserving rough formation
+// a group's formation spot: where it was last sent (its icon sits there)
+G.grpSpot = {};
+G.setGrpSpot = (units, x, y) => { for (const u of units) if (u.grp) G.grpSpot[u.grp] = { x, y }; };
 G.issueMove = function (units, x, y, mode, queue) {
   units = units.filter(u => !u.routed && !u.mountedIn && !u.def.static);
   if (!units.length) return;
+  G.setGrpSpot(units, x, y);
   let cx = 0, cy = 0;
   for (const u of units) { cx += u.x; cy += u.y; }
   cx /= units.length; cy /= units.length;
@@ -150,7 +163,7 @@ G.issueMove = function (units, x, y, mode, queue) {
   const plan = G.phase === 'deploy' && (queue || mode !== 'normal' || !G.inDeploy(units[0].side, x, y, units[0].def));
   for (const u of units) {
     if (!queue && (G.phase !== 'deploy' || plan)) u.spCap = u.grp ? caps[u.grp] : 0;
-    const tx = U.clamp(x + (u.x - cx) * sc, 5, T.WX - 5), ty = U.clamp(y + (u.y - cy) * sc, 5, T.WY - 5);
+    const bb = A.orderBox(u), tx = U.clamp(x + (u.x - cx) * sc, bb.x0, bb.x1), ty = U.clamp(y + (u.y - cy) * sc, bb.y0, bb.y1);
     if (G.phase === 'deploy' && !plan) {
       if (G.inDeploy(u.side, tx, ty, u.def)) { u.x = tx; u.y = ty; }
       continue;
@@ -227,13 +240,14 @@ G.lineSlots = function (units, x0, y0, x1, y1, shape, seed) {
 G.issueLine = function (units, x0, y0, x1, y1, mode, queue, shape, seed) {
   units = units.filter(u => !u.routed && !u.mountedIn && !u.def.static);
   if (!units.length) return;
+  G.setGrpSpot(units, (x0 + x1) / 2, (y0 + y1) / 2);
   const { slots } = G.lineSlots(units, x0, y0, x1, y1, shape, seed);
   const caps = {};
   for (const u of units) if (u.grp) caps[u.grp] = Math.min(caps[u.grp] || Infinity, u.def.speed);
   const mx = shape >= 3 ? x0 : (x0 + x1) / 2, my = shape >= 3 ? y0 : (y0 + y1) / 2;
   const plan = G.phase === 'deploy' && (queue || mode !== 'normal' || !G.inDeploy(units[0].side, mx, my, units[0].def));
   for (const { u, x, y, face } of slots) {
-    const tx = U.clamp(x, 5, T.WX - 5), ty = U.clamp(y, 5, T.WY - 5);
+    const bb = A.orderBox(u), tx = U.clamp(x, bb.x0, bb.x1), ty = U.clamp(y, bb.y0, bb.y1);
     if (!queue && (G.phase !== 'deploy' || plan)) u.spCap = u.grp ? caps[u.grp] : 0;
     if (G.phase === 'deploy' && !plan) {
       if (G.inDeploy(u.side, tx, ty, u.def)) { u.x = tx; u.y = ty; u.heading = face; }
@@ -254,7 +268,8 @@ class Unit {
     this.id = G.nextId++; this.def = def; this.side = side; this.x = x; this.y = y;
     this.heading = side === 'B' ? 0 : Math.PI;
     this.hp = def.hp; this.supp = 0; this.routed = false; this.alive = true;
-    this.speedNow = 0; this.alt = def.type === 'heli' ? 45 : 0;
+    this.speedNow = 0; this.alt = def.balloon ? def.alt : def.type === 'heli' && !def.plane ? 45 : 0;
+    if (def.plane) this.pl = { state: 'park', fuel: def.fuel, field: null, station: null, tg: null };
     this.weapons = def.weapons.map(([k, am]) => {
       const w = W[k]; if (!w) throw new Error('Unknown weapon ' + k);
       const a = am != null ? am : w.am;
@@ -278,6 +293,8 @@ class Unit {
 
   update(dt) {
     if (this.mountedIn) { this.x = this.mountedIn.x; this.y = this.mountedIn.y; return; }
+    if (this.def.plane) { this.planeUpdate(dt); if (this.alive) this.doWeapons(dt); return; }
+    if (this.def.balloon) { this.balloonUpdate(dt); return; }
     this.firedT -= dt; this.lastHitT += dt; this.repathT -= dt;
     if (this.isHeli) {
       // set down beside supply when idle and short of ammo; stay down until full or ordered off; climbing back takes a few seconds
@@ -343,7 +360,11 @@ class Unit {
       if (d < bd && this.maxRangeVs(e) > 0) { bd = d; best = e; }
     }
     if (!best) return;
-    this.orders.unshift({ t: 'attack', target: best, auto: true, charge: true });
+    // remember where we charged from: an idle unit (or one holding an area) goes back there and faces the same way afterwards
+    const idle = !o || o.t === 'area' || o.auto;
+    const home = idle && this.post && U.dist(this.post.x, this.post.y, this.x, this.y) < 200 ? this.post : { x: this.x, y: this.y, face: this.faceDir != null ? this.faceDir : this.heading, area: o && o.t === 'area' ? null : (this.post && this.post.area) || null };
+    if (idle && !this.orders.some(x => x.chargeHome)) this.orders.unshift({ t: 'move', x: home.x, y: home.y, face: home.face, mode: 'normal', auto: true, chargeHome: true, area: home.area || null });
+    this.orders.unshift({ t: 'attack', target: best, auto: true, charge: true, hx: this.x, hy: this.y });
     this.path = null;
   }
   isEngaged() { return this.weapons.some(s => s.target && s.losOK && s.ammo > 0 && !s.w.ind); }
@@ -401,12 +422,19 @@ class Unit {
       const tg = o.target;
       if (!tg.alive || tg.mountedIn || !tg.visible[this.side]) { this.nextOrder(); return; }
       const r = this.maxRangeVs(tg);
-      if (r <= 0) { this.nextOrder(); return; }
       const d = U.dist(this.x, this.y, tg.x, tg.y);
+      if (r <= 0 && tg.def.depot && G.canSabotage(this)) {
+        // no explosives: get in among the crates and wreck them (see L.sabotageTick); stay until it goes up
+        if (d > 8) this.goTo(tg.x, tg.y, 'fast', dt, true);
+        return;
+      }
+      if (r <= 0) { this.nextOrder(); return; }
       if (o.charge) {
         // close to contact and stay in the mêlée until the target breaks
         // horsemen ride down a broken unit nearby; foot troops let it go
-        if (this.supp > 80 || (tg.routed && ((this.def.speed < 25 && this.def.charge < 200) || d > 150))) { this.nextOrder(); return; }
+        // ...but never more than 450 m (horse) / 250 m (foot) from where the charge began
+        const leash = this.def.speed >= 25 ? 450 : 250;
+        if (this.supp > 80 || U.dist(this.x, this.y, o.hx, o.hy) > leash || (tg.routed && ((this.def.speed < 25 && this.def.charge < 200) || d > 150))) { this.nextOrder(); return; }
         if (d > 9) this.goTo(tg.x, tg.y, 'fast', dt, true);
         return;
       }
@@ -451,12 +479,29 @@ class Unit {
   }
   // follow a path toward (x,y); returns true when arrived
   goTo(x, y, mode, dt, dynamic) {
+    // boats leaving or coming back onto the map: path to the map edge nearest the goal, then sail straight over open water
+    // (through a "gate": water just inside the map edge, chosen for the shortest trip)
+    const offBoat = G.ext && this.def.move === 'boat' && (!A.onMap(x, y) || !A.onMap(this.x, this.y));
+    let sx = x, sy = y;
+    // just sailed onto the map: forget the route to the entry point and plan the real one from here
+    if (!offBoat && this._gate) { this._gate = null; this.path = null; }
+    if (offBoat) {
+      const key = x + ',' + y + (A.onMap(this.x, this.y) ? 'i' : 'o');
+      if (!this._gate || this._gate.key !== key) this._gate = { key, e: A.gate(this, x, y) };
+      const e = this._gate.e, dg = e ? U.dist(this.x, this.y, e.x, e.y) : 0;
+      if (A.onMap(this.x, this.y)) { if (e && dg > 20) { this.goTo(e.x, e.y, mode, dt, dynamic); return false; } }
+      else if (A.onMap(x, y) && e && dg > 20) { sx = e.x; sy = e.y; }
+      if (!this.path || this.path.length !== 1 || this.pathGoal.x !== sx || this.pathGoal.y !== sy) {
+        this.path = [{ x: sx, y: sy }]; this.pathIdx = 0; this.pathGoal = { x: sx, y: sy }; this.pathMode = mode; this.repathT = 2; this.pathStart = { x: this.x, y: this.y };
+      }
+      if (sx !== x && U.dist(this.x, this.y, sx, sy) < 25) return false; // at the gate: next step it is on the map and plans normally
+    }
     const want = !this.path || this.pathMode !== mode || (dynamic && this.repathT <= 0 && U.dist(this.pathGoal.x, this.pathGoal.y, x, y) > 40);
     // pathfinding budget per step, so many units re-planning at once can't stall a frame: units with a route keep driving it until next step
     if (want && !this.isHeli && this.path && this.pathMode === mode && G.pathMs > 4) { /* defer */ }
     else if (want) {
       const pt0 = performance.now();
-      this.path = this.isHeli ? [{ x, y }] : (Path.find(this, x, y, mode === 'fast') || [{ x, y }]);
+      this.path = this.isHeli || !A.onMap(this.x, this.y) ? [{ x, y }] : (Path.find(this, x, y, mode === 'fast') || [{ x, y }]);
       this.pathIdx = 0; this.pathGoal = { x, y }; this.pathMode = mode; this.repathT = 2; this.pathStart = { x: this.x, y: this.y };
       G.pathMs += performance.now() - pt0;
     }
@@ -468,7 +513,7 @@ class Unit {
     const desired = Math.atan2(dy, dx);
     const rev = mode === 'reverse' && !this.isInf && !this.isHeli;
     const face = rev ? desired + Math.PI : desired;
-    let align = 1;
+    let align = 1, deckA = null;
     if (this.isInf) this.heading = desired;
     else {
       const da = U.angDiff(this.heading, face), tr = this.def.turn * dt;
@@ -478,8 +523,19 @@ class Unit {
     // river crossing: stop at the bank for 1–2 minutes to prepare (BMPs seal up, infantry find a ford / rig lines), then cross slowly
     if (!this.isHeli && this.def.move !== 'boat') {
       const wetHere = T.wetAt(this.x, this.y);
-      const ax = this.x + dx / d * 14, ay = this.y + dy / d * 14;
-      const wetAhead = !wetHere && T.wetAt(ax, ay) && Path.terrainFactor(this.def.move, T.WATER, this.def.amph, 0, T.riverAt(ax, ay)) > 0;
+      let ax = this.x + dx / d * 14, ay = this.y + dy / d * 14; deckA = null;
+      // the route clips the water beside a bridge (route cells are coarser than the deck): keep to the deck instead of wading
+      if (!wetHere && T.wetAt(ax, ay)) {
+        const dk = T.deckToward(this.x, this.y, wp.x, wp.y, 28);
+        if (dk) {
+          const a = Math.atan2(dk.y - this.y, dk.x - this.x); deckA = a;
+          if (this.isInf) this.heading = a; else { const tr = this.def.turn * dt * 1.5; this.heading += U.clamp(U.angDiff(this.heading, a), -tr, tr); align = Math.cos(U.angDiff(this.heading, a)); }
+          ax = this.x + Math.cos(a) * 14; ay = this.y + Math.sin(a) * 14;
+        }
+      }
+      // only where the route itself is in the water (a route cell with a bridge or road in it is a bridge crossing: slide along the deck)
+      const navWet = Path.wet[U.clamp(Math.floor(ay / Path.NC), 0, Path.NGY - 1) * Path.NGX + U.clamp(Math.floor(ax / Path.NC), 0, Path.NGX - 1)] === 1;
+      const wetAhead = !wetHere && navWet && T.wetAt(ax, ay) && Path.terrainFactor(this.def.move, T.WATER, this.def.amph, 0, T.riverAt(ax, ay)) > 0;
       if (wetHere) this.crossing = true;
       else if (wetAhead && !this.crossReady) {
         if (this.crossT == null) {
@@ -493,7 +549,7 @@ class Unit {
     }
     // progress watchdog: under way but not getting anywhere (jostled off the route at a bridge end or a shore,
     // dithering along an edge): plan again from here; if that keeps failing, step onto the nearest clear point of the route
-    if (!this.isHeli) {
+    if (!this.isHeli && A.onMap(this.x, this.y)) {
       this.wdT = (this.wdT || 0) + dt;
       if (!this.wdP) this.wdP = { x: this.x, y: this.y };
       if (this.wdT > 4) {
@@ -525,6 +581,7 @@ class Unit {
     const step = Math.min(sp * dt, d);
     // never step from land into water this unit can't cross: slide along the bank instead, and re-plan if properly stuck
     let mx = dx / d * step, my = dy / d * step;
+    if (deckA != null) { mx = Math.cos(deckA) * step; my = Math.sin(deckA) * step; }
     if (!this.isHeli && !G.canStand(this, this.x + mx, this.y + my)) {
       // pushed off the planned line (which is known to be clear): head back onto it, a little ahead of where we are
       let found = false;
@@ -557,14 +614,17 @@ class Unit {
         return false;
       }
     } else this.blockT = 0;
-    this.x = U.clamp(this.x + mx, 2, T.WX - 2);
-    this.y = U.clamp(this.y + my, 2, T.WY - 2);
+    const bx = A.bounds(this);
+    this.x = U.clamp(this.x + mx, bx.x0, bx.x1);
+    this.y = U.clamp(this.y + my, bx.y0, bx.y1);
     this.speedNow = sp;
     return false;
   }
   canHit(w, tg, d) {
     if (w.ship && (tg.def.type !== 'boat' || tg.airborne)) return false; // anti-ship missiles: boats only
     const r = tg.airborne ? (w.rh || 0) : (w.rg || 0);
+    if (w.fwd && Math.abs(U.angDiff(this.heading, Math.atan2(tg.y - this.y, tg.x - this.x))) > (w.bomb ? 0.5 : 0.3)) return false; // fixed guns and bombs: only where the nose points
+    if (tg.airborne) d = Math.hypot(d, tg.alt - (this.airborne ? this.alt : 0)); // range to an aircraft counts its height
     return r > 0 && d <= r && d >= (w.mn || 0);
   }
   pickTarget(s) {
@@ -573,9 +633,21 @@ class Unit {
       const f = this.forced, d = U.dist(this.x, this.y, f.x, f.y);
       if (f.alive && !f.mountedIn && this.canHit(w, f, d) && G.value(w, f) > 0) return f;
     }
+    // the visible enemies within reach of any of our direct-fire weapons, shared by all of them and kept for half a second
+    if (!this._near || G.time >= this._nearT || G.time < this._nearT - 1) {
+      this._nearT = G.time + 0.4 + Math.random() * 0.2;
+      if (this._maxR == null) { this._maxR = 0; for (const ws of this.weapons) if (!ws.w.ind) this._maxR = Math.max(this._maxR, ws.w.rg || 0, ws.w.rh || 0); }
+      const R2 = (this._maxR + 60) * (this._maxR + 60);
+      this._near = [];
+      for (const e of G.units) {
+        if (e.side === this.side || !e.alive || e.mountedIn || !e.visible[this.side]) continue;
+        const dx = e.x - this.x, dy = e.y - this.y;
+        if (dx * dx + dy * dy <= R2) this._near.push(e);
+      }
+    }
     const cands = [];
-    for (const e of G.units) {
-      if (e.side === this.side || !e.alive || e.mountedIn || !e.visible[this.side]) continue;
+    for (const e of this._near) {
+      if (!e.alive || e.mountedIn || !e.visible[this.side]) continue;
       const d = U.dist(this.x, this.y, e.x, e.y);
       if (!this.canHit(w, e, d)) continue;
       if (this.stance === 1 && e.firedT <= 0) continue;
@@ -614,7 +686,7 @@ class Unit {
       s.retT -= dt;
       const t0 = s.target;
       if (s.retT <= 0 || (t0 && (!t0.alive || t0.mountedIn || !t0.visible[this.side]))) {
-        s.retT = 0.6 + Math.random() * 0.4;
+        s.retT = w.fwd ? 0.15 : 0.6 + Math.random() * 0.4;
         s.target = this.pickTarget(s);
       }
       const tg = s.target;
@@ -633,6 +705,7 @@ class Unit {
 // ---------------- combat ----------------
 G.expDmg = function (w, e) {
   const def = e.def;
+  if ((def.depot || def.airfield) && w.k === 'SA') return 0; // bullets and blades don't hurt a depot: it has to be blown up, shelled or sabotaged
   if (def.type === 'inf') return (w.he || 0.15) * (w.ap >= 8 ? 0.3 : 1);
   if (w.k === 'AA') return e.airborne ? w.he : 0;
   // rifles hurt only unarmoured facings: a vehicle with a plated front (HMMWV, armoured car) is still a target from the side or rear
@@ -647,14 +720,40 @@ G.value = function (w, e) {
   if (x <= 0.02) return 0;
   return x / Math.max(1, e.hp) * (0.5 + e.def.cost / 60) + (e.firedT > 0 ? 0.2 : 0);
 };
+// on-map name: a squad out of its vehicle drops a trailing "(Jeep)" / "(M113)" that names its own transport
+G.uname = function (u) {
+  const d = u.def, tr = d.transport && DEFS[d.transport];
+  if (!tr || d.type !== 'inf' || u.mountedIn) return d.name;
+  const m = d.name.match(/^(.*\S)\s*\(([^()]+)\)$/);
+  if (!m) return d.name;
+  const inner = m[2].trim(), tn = tr.name.toLowerCase();
+  if (/^(truck|lorry|jeep|carrier|half-?track|apc|ifv|trucks)$/i.test(inner)) return m[1];
+  // "(NVA)", "(KPA)", "(Iraq)": a nation or army tag that vehicles and guns carry too, not a vehicle
+  if (!G._tags) { G._tags = new Set(); for (const e of UNIT_LIST) { const t = e.type !== 'inf' && !e.passengers && e.name.match(/\(([^()]+)\)$/); if (t) G._tags.add(t[1].toLowerCase()); } }
+  if (G._tags.has(inner.toLowerCase())) return d.name;
+  const word = inner.split(/[\s,]+/)[0].toLowerCase();
+  return tn.includes(word) ? m[1] : d.name;
+};
+G.canSabotage = u => u.isInf && !u.mountedIn && !u.def.static && u.def.speed > 0 && !u.weapons.some(s => s.w.ind) && !u.def.supply;
+G.isMG = w => w._mg != null ? w._mg : (w._mg = (w.k === 'SA' || (w.k === 'KE' && (w.ap || 0) <= 1)) && w.rt <= 1.2 && w.rg >= 600 && !w.ms);
+G.AA_K = 0.35; // see the aircraft rule at the end
 G.hitChance = function (sh, w, tg, d, moving) {
   const r = tg.airborne ? w.rh : w.rg;
   let p = w.acc * (moving ? (w.mov || 0) : 1);
   p *= 1 - 0.45 * (d / r);
   if (sh.supp > 70) p *= 0.45; else if (sh.supp > 40) p *= 0.7;
-  if (tg.speedNow > 2) p *= 0.8;
+  if (tg.speedNow > 2 && !(tg.isInf && G.isMG(w))) p *= 0.8;
   if (tg.airborne && w.k !== 'AA') p *= 0.6;
   if (tg.isInf && T.cover(tg.x, tg.y)) p *= 0.6;
+  // guns against aeroplanes: aimed by eye or predictor at something crossing the sky at 100-300 m/s, so nearly every
+  // round misses (WW2 gunners fired hundreds to thousands of rounds per kill). What matters is how fast it crosses the
+  // gunner's view: one diving straight at the gun, or flying straight away, barely moves in the sights and is far easier
+  if (tg.def.plane && !w.ms && G.time >= 0) {
+    const v = tg.speedNow || tg.def.speed / 3.6, a = Math.atan2(sh.y - tg.y, sh.x - tg.x);
+    const cross = v * Math.abs(Math.sin(U.angDiff(tg.heading, a))) + v * 0.15;
+    p *= G.AA_K * U.clamp(60 / Math.max(20, cross), 0.12, 2);
+    return U.clamp(p, 0.002, 0.6);
+  }
   return U.clamp(p, 0.03, 0.95);
 };
 G.facingArmor = function (tg, fx, fy) {
@@ -664,6 +763,7 @@ G.facingArmor = function (tg, fx, fy) {
 };
 G.applyHit = function (tg, w, fx, fy, d, mult, top, bySide) {
   if (!tg.alive || tg.mountedIn) return;
+  if ((tg.def.depot || tg.def.airfield) && w.k === 'SA') return;
   const def = tg.def;
   let dmg;
   if (def.type === 'inf') { dmg = (w.he || 0.15) * mult; if (T.cover(tg.x, tg.y)) dmg *= 0.65; }
@@ -761,7 +861,11 @@ G.fire = function (sh, s, tg, d, moving) {
     let ex = tg.x, ey = tg.y;
     if (!hit) { ex += (Math.random() - 0.5) * 30; ey += (Math.random() - 0.5) * 30; }
     G.fx({ k: 'tracer', x1: sh.x, y1: sh.y, x2: ex, y2: ey, life: 0.18, side: sh.side, heavy: w.ap >= 8 });
-    if (hit) { G.shooter = sh; G.applyHit(tg, w, sh.x, sh.y, d, 1, false, sh.side); G.shooter = null; }
+    // machine guns: a burst into men standing in the open sweeps the whole group (grazing fire), so it hits
+    // much harder and pins them; against men in cover or under 150 m it is just another weapon
+    let mult = 1;
+    if (tg.isInf && G.isMG(w) && !T.cover(tg.x, tg.y)) mult = (w.mov === 0 || !moving && sh.isInf ? 2.6 : 2) * (d > 150 ? 1 : 0.8);
+    if (hit) { G.shooter = sh; G.applyHit(tg, w, sh.x, sh.y, d, mult, false, sh.side); G.shooter = null; }
     else { tg.supp = Math.min(100, tg.supp + w.sup * 0.25 * (tg.isInf ? 1 : 0.5)); tg.lastHitT = 0; }
     if (hit && w.ap >= 8) G.fx({ k: 'boom', x: tg.x, y: tg.y, r: 5, life: 0.35 });
   }
@@ -840,7 +944,7 @@ G.kill = function (u, bySide) {
 // ---------------- spotting ----------------
 G.detRange = function (o, e) {
   let r = o.def.optics;
-  if (e.airborne) r = Math.max(r, 2000) * 1.4;
+  if (e.airborne) r = Math.max(r, 2000) * 1.4 * (o.airborne ? 1.6 : 1); // pilots search the sky: another aircraft shows up ~5 km out
   r /= e.def.stealth;
   if (!e.airborne && T.cover(e.x, e.y)) r *= e.isInf ? 0.5 : 0.7;
   if (e.firedT > 0) r *= e.isInf ? 2 : 2.2;
@@ -852,6 +956,14 @@ G.updateVisibility = function (dt) {
   for (const S of ['B', 'R']) {
     const obs = G.units.filter(u => u.alive && !u.mountedIn && u.side === S);
     let maxOpt = 0; for (const o of obs) maxOpt = Math.max(maxOpt, o.def.optics);
+    // observers bucketed into 400 m cells, each knowing its best optics, so far cells are skipped whole
+    const CS = 400, cells = new Map();
+    for (const o of obs) {
+      const ci = Math.floor(o.x / CS), cj = Math.floor(o.y / CS), k = ci * 4096 + cj;
+      let c = cells.get(k); if (!c) { c = { x: ci * CS + CS / 2, y: cj * CS + CS / 2, opt: 0, air: false, list: [] }; cells.set(k, c); }
+      c.list.push(o); if (o.def.optics > c.opt) c.opt = o.def.optics; if (o.airborne) c.air = true;
+    }
+    const cellList = [...cells.values()];
     for (const e of G.units) {
       if (!e.alive || e.mountedIn || e.side === S) continue;
       // everything about the target that scales every observer's range (same factors as G.detRange)
@@ -859,32 +971,55 @@ G.updateVisibility = function (dt) {
       if (!e.airborne && T.cover(e.x, e.y)) f *= e.isInf ? 0.5 : 0.7;
       if (e.firedT > 0) f *= e.isInf ? 2 : 2.2;
       if (e.speedNow > 3) f *= 1.15;
-      const reach = (e.airborne ? Math.max(maxOpt, 2000) * 1.4 : maxOpt * 1.1) * f;
+      const reach = (e.airborne ? Math.max(maxOpt, 2000) * 1.4 * 1.6 : maxOpt * 1.1) * f;
       let seen = false;
       const last = e.spotter && e.spotter[S];
       const test = o => {
         const dx = o.x - e.x, dy = o.y - e.y, d2 = dx * dx + dy * dy;
         if (d2 < 1600) return true;
         if (d2 > reach * reach) return false;
-        let r = (e.airborne ? Math.max(o.def.optics, 2000) * 1.4 : o.def.optics) * f;
+        let r = (e.airborne ? Math.max(o.def.optics, 2000) * 1.4 * (o.airborne ? 1.6 : 1) : o.def.optics) * f;
         if (o.airborne && !e.airborne) r *= 1.1;
         return d2 <= r * r && LOS.between(o, e);
       };
       if (last && last.alive && !last.mountedIn && test(last)) seen = true;
-      else for (const o of obs) if (o !== last && test(o)) { seen = true; (e.spotter = e.spotter || {})[S] = o; break; }
-      if (seen) { e.grace[S] = 0.6; e.lastSeen[S] = { x: e.x, y: e.y, t: G.time }; e.visible[S] = true; }
+      else {
+        // the observers in range, best placed first (distance against their optics), and at most 8 sight lines per pass
+        const R2 = reach * reach, near = [];
+        for (const c of cellList) {
+          const cr = (e.airborne ? Math.max(c.opt, 2000) * 1.4 * (c.air ? 1.6 : 1) : c.opt * (c.air ? 1.1 : 1)) * f + 290;  // 290: half a cell's diagonal
+          const cx = c.x - e.x, cy = c.y - e.y;
+          if (cx * cx + cy * cy > cr * cr) continue;
+          for (const o of c.list) { if (o === last) continue; const dx = o.x - e.x, dy = o.y - e.y, d2 = dx * dx + dy * dy; if (d2 <= R2) near.push([d2 / (o.def.optics * o.def.optics), o]); }
+        }
+        if (near.length > 1) near.sort((a, b) => a[0] - b[0]);
+        for (let i = 0; i < near.length && i < 8; i++) { const o = near[i][1]; if (test(o)) { seen = true; (e.spotter = e.spotter || {})[S] = o; break; } }
+      }
+      if (seen) { e.grace[S] = 0.6; e.lastSeen[S] = { x: e.x, y: e.y, t: G.time }; e.visible[S] = true; if (A.fixedAA(e)) (e.known = e.known || {})[S] = { x: e.x, y: e.y }; }
       else { e.grace[S] -= dt; e.visible[S] = e.grace[S] > 0; }
     }
   }
 };
 
 // ---------------- zones, economy, supply ----------------
+// a side with no command unit left alive and none left to call up: its infantry take zones instead, so the battle can still be won
+G.cmdOut = { B: false, R: false };
+G.checkCmdOut = function () {
+  for (const s of ['B', 'R']) {
+    const out = !G.units.some(u => u.alive && u.side === s && u.def.cmd) && !(G.roster && G.roster[s] && [...G.roster[s].keys()].some(k => DEFS[k].cmd && G.avail(s, k) > 0));
+    if (out && !G.cmdOut[s] && G.phase === 'battle') G.msg(`${s === 'B' ? 'BLUFOR' : 'REDFOR'} has no command units left: its infantry take zones now`, s);
+    G.cmdOut[s] = out;
+  }
+};
 G.updateZones = function () {
+  if (G.phase === 'battle') G.checkCmdOut();
   for (const z of T.zones) {
     if (z.wet == null) z.wet = T.wetAt(z.x, z.y);
+    // a zone on the shore, with open water inside its circle: boats can take it too
+    if (z.shore == null) { z.shore = false; for (let a = 0; a < 16 && !z.shore; a++) for (const f of [0.4, 0.7]) { const x = z.x + Math.cos(a / 16 * Math.PI * 2) * z.r * f, y = z.y + Math.sin(a / 16 * Math.PI * 2) * z.r * f; if (T.wetAt(x, y) && T.wetAt(x + 15, y) && T.wetAt(x - 15, y) && T.wetAt(x, y + 15) && T.wetAt(x, y - 15) && !T.riverAt(x, y)) { z.shore = true; break; } } }
     let b = false, r = false;
     for (const u of G.units) {
-      if (!u.alive || u.mountedIn || !(u.def.cmd || (z.wet && u.def.type === 'boat'))) continue;
+      if (!u.alive || u.mountedIn || !(u.def.cmd || ((z.wet || z.shore) && u.def.type === 'boat' && !u.def.supply) || (G.cmdOut[u.side] && u.isInf))) continue;
       if (U.dist(u.x, u.y, z.x, z.y) <= z.r) { if (u.side === 'B') b = true; else r = true; }
     }
     z.contested = b && r;
@@ -938,16 +1073,16 @@ G.step = function (dt) {
   const arr = G.units.filter(u => u.alive && !u.mountedIn), grid = new Map(), CELL = 22;
   for (let i = 0; i < arr.length; i++) {
     const a = arr[i]; a._si = i;
-    const k = ((a.x / CELL) | 0) * 8192 + ((a.y / CELL) | 0);
+    const k = Math.floor(a.x / CELL) * 8192 + Math.floor(a.y / CELL);
     const c = grid.get(k); if (c) c.push(a); else grid.set(k, [a]);
   }
   for (let i = 0; i < arr.length; i++) {
-    const a = arr[i], cx = (a.x / CELL) | 0, cy = (a.y / CELL) | 0;
+    const a = arr[i], cx = Math.floor(a.x / CELL), cy = Math.floor(a.y / CELL);
     for (let gx = cx - 1; gx <= cx + 1; gx++) for (let gy = cy - 1; gy <= cy + 1; gy++) {
     const cell = grid.get(gx * 8192 + gy);
     if (!cell) continue;
     for (const b of cell) {
-      if (b._si <= i || a.isHeli !== b.isHeli) continue;
+      if (b._si <= i || a.isHeli !== b.isHeli || a.def.plane || b.def.plane) continue;
       const dx = b.x - a.x; if (dx > 22 || dx < -22) continue;
       const dy = b.y - a.y; if (dy > 22 || dy < -22) continue;
       const minD = a.isHeli ? 20 : (a.isInf && b.isInf) ? 5 : (a.isInf || b.isInf) ? 7 : 11;
@@ -1002,17 +1137,32 @@ G.step = function (dt) {
   G.secT -= dt;
   if (G.secT <= 0) {
     G.secT = 1;
-    G.economy(); G.supplyTick(); L.depotTick(); if (Path.danger) Path.decayDanger(1);
+    G.economy(); G.supplyTick(); L.depotTick(); L.fieldTick(); L.sabotageTick(); L.fleetTick(); if (Path.danger) Path.decayDanger(1);
     G.units = G.units.filter(u => u.alive);
     G.checkEnd();
   }
   AI.run(dt);
 };
-G.mode = 'score'; G.HOLD = 180; G.holdSide = null; G.holdT = 0;
+G.mode = 'score'; G.WIPE = 60; G.HOLD = 180; G.holdSide = null; G.holdT = 0;
 // runs once per second
 G.checkEnd = function () {
   if (G.winner) return;
   const b = G.sides.B.score, r = G.sides.R.score;
+  if (G.mode === 'annihilation') {
+    // wipe-out: a side with no unit left on the field (depots, airfields and other buildings don't count) for G.WIPE seconds loses
+    const end = w => { G.winner = w; G.phase = 'over'; UI.showEnd(); };
+    const alive = s => G.units.some(u => u.alive && u.side === s && !u.def.static && !u.def.depot && !u.def.airfield);
+    G.wipeT = G.wipeT || { B: 0, R: 0 };
+    for (const s of ['B', 'R']) {
+      if (alive(s)) { G.wipeT[s] = 0; continue; }
+      if (G.wipeT[s] === 0) G.msg(`${s === 'B' ? 'BLUFOR' : 'REDFOR'} has nothing left on the field — ${G.WIPE} s to bring on reinforcements`, s);
+      G.wipeT[s]++;
+    }
+    const dead = ['B', 'R'].filter(s => G.wipeT[s] >= G.WIPE);
+    if (dead.length) { end(dead.length === 2 ? 'draw' : dead[0] === 'B' ? 'R' : 'B'); return; }
+    if (G.time >= G.TIME_LIMIT) { const kb = G.sides.B.killPts, kr = G.sides.R.killPts; end(kb === kr ? 'draw' : kb > kr ? 'B' : 'R'); }
+    return;
+  }
   if (G.mode === 'conquest') {
     // capture all: hold every zone (none contested) for G.HOLD seconds; at the time limit, most zones wins
     const end = w => { G.winner = w; G.phase = 'over'; UI.showEnd(); };
@@ -1035,6 +1185,7 @@ G.checkEnd = function () {
   }
 };
 G.startBattle = function () {
+  LOS.cache.clear();
   if (G.phase !== 'deploy') return;
   if (!G.spectate && !G.units.some(u => u.side === G.player && u.def.cmd)) G.msg('Tip: you have no command unit — you will not be able to capture zones.');
   AI.deployAll();

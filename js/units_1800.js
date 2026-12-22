@@ -85,7 +85,7 @@ const NW = {
 for (const k in NW) {
   const w = NW[k];
   if (w.k !== 'SA' || w.rg <= 40) continue;
-  if (w.rt >= 15) { w.he *= 3; w.sup += 8; } else if (w.rt >= 3) { w.he *= 2; w.sup += 3; }
+  if (w.rt >= 15) { w.he = +(w.he * 3).toFixed(2); w.sup += 8; } else if (w.rt >= 3) { w.he = +(w.he * 2).toFixed(2); w.sup += 3; }
 }
 NW.CANISTER.he = 1.6;
 for (const k in NW) if (W[k]) console.error('units_1800: weapon key clash', k);
@@ -136,6 +136,12 @@ HN('n_fr_cuir', 'Cuirassiers', 'FR', 'nap', 'TNK', 34, hcav(10, [['HSABRE'], ['F
 HN('n_fr_12', 'Canon de 12 (batterie à pied)', 'FR', 'nap', 'SUP', 36, gun(10, [['ROUND12'], ['CANISTER']]));
 HN('n_fr_6', 'Canon de 6 (artillerie à cheval)', 'FR', 'nap', 'SUP', 30, hgun(8, [['ROUND6'], ['CANISTER']]));
 HN('n_fr_how', 'Obusier de 6 pouces', 'FR', 'nap', 'ART', 30, gun(8, [['HOW6FR']]));
+// 1812: the multinational Grande Armée that marched on Moscow
+HN('n_fr_vistule', 'Légion de la Vistule (Polish infantry)', 'FR', 'nap', 'INF', 17, coy(14, [['CHARLEVILLE'], ['BAYONET']], { charge: 70, shock: 22 }));
+HN('n_fr_rhin', 'Rhine Confederation line', 'FR', 'nap', 'INF', 13, coy(14, [['CHARLEVILLE'], ['BAYONET']], { charge: 50, shock: 15 }));
+HN('n_fr_drag', 'Dragons', 'FR', 'nap', 'TNK', 26, hcav(10, [['HSABRE'], ['FLCARBINE']], { shock: 42 }));
+HN('n_fr_carab', 'Carabiniers-à-cheval', 'FR', 'nap', 'TNK', 36, hcav(10, [['HSABRE'], ['FLCARBINE']], { shock: 55 }));
+HN('n_fr_pollanc', 'Lanciers polonais de la Garde', 'FR', 'nap', 'REC', 28, cav(8, [['LANCE'], ['SABRE']], { shock: 46 }));
 
 // --- Russian Empire (1812)
 HN('n_ru_hq', 'Kutuzov and Staff', 'RU', 'nap', 'LOG', 28, staff([['FLCARBINE'], ['SABRE']]));
@@ -386,6 +392,8 @@ const NORB = [
     units: 'n_fr_hq:3 n_fr_wagon:6 n_fr_dump:2 n_fr_ligne:27 n_fr_gren:6 n_fr_volt:9 n_fr_chass:6 n_fr_lanc:4 n_fr_cuir:9 n_fr_12:8 n_fr_6:4 n_fr_how:3' },
   { id: 'fr1805', name: 'Grande Armée corps (Austerlitz, 1805)', nation: 'FR', era: 'nap', year: 1805, desc: "Soult's corps storming the Pratzen heights out of the fog: fast-marching columns and swarms of voltigeurs.",
     units: 'n_fr_hq:3 n_fr_wagon:4 n_fr_dump:2 n_fr_ligne:30 n_fr_gren:3 n_fr_volt:12 n_fr_chass:8 n_fr_cuir:4 n_fr_12:4 n_fr_6:6 n_fr_how:2' },
+  { id: 'fr1812', name: 'Grande Armée (Borodino, 1812)', nation: 'FR', era: 'nap', year: 1812, desc: "The army of twenty nations that marched on Moscow: French columns beside Poles of the Vistula Legion and Rhine Confederation regiments, massed cuirassiers and carabiniers for the great redoubt, and a huge artillery park.",
+    units: 'n_fr_hq:3 n_fr_wagon:8 n_fr_dump:3 n_fr_ligne:24 n_fr_vistule:8 n_fr_rhin:9 n_fr_gren:4 n_fr_volt:9 n_fr_chass:6 n_fr_pollanc:3 n_fr_drag:4 n_fr_cuir:8 n_fr_carab:3 n_fr_12:9 n_fr_6:5 n_fr_how:4' },
   { id: 'ru1812', name: 'First Western Army (Borodino, 1812)', nation: 'RU', era: 'nap', year: 1812, desc: "Kutuzov's army before Moscow: deep musketeer columns, grenadiers in the redoubts, masses of guns and Cossacks everywhere.",
     units: 'n_ru_hq:3 n_ru_wagon:6 n_ru_dump:2 n_ru_musk:27 n_ru_gren:9 n_ru_jager:8 n_ru_opol:8 n_ru_cossack:9 n_ru_hussar:4 n_ru_cuir:4 n_ru_12:9 n_ru_6:4 n_ru_licorne:4' },
   { id: 'us1814', name: 'Left Division (Lundy\'s Lane, 1814)', nation: 'US', era: 'nap', year: 1814, desc: 'The best American army of the War of 1812: Scott\'s drilled regulars with militia, riflemen and a few guns.',

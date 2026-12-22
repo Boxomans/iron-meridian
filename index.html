@@ -84,6 +84,8 @@
     <kbd>N</kbd> toggle auto-resupply (↺): low units drive to the depot, rearm, and return<br>
     Supply trucks run automatically between the depot and artillery / stationary units (toggle in the unit panel)<br>
     <kbd>Shift</kbd>+click a sold-out card in the shop to borrow one from a neighbouring front at double price (as many again as your orbat had)<br>
+    Supply boats rearm and repair your boats (and anything on the shore within 200 m), then refill at a coastal depot: one set up within about 180 m of water they can reach. Boats on auto-resupply head there too.<br>
+    Aircraft (WW1 orbats bring them): when either side has planes or helicopters, the battle gains a wide airspace around the map, drawn from the land beyond it. Place an <b>airfield</b> in your rear area (the dotted zone, which reaches far off the map); air defence and helicopters can go there too. Planes are bought onto the airfield; give one a move order and it takes off, flies there and circles, attacking enemy aircraft that come near, and bombing nearby ground targets if it carries bombs. Right-click an enemy to send it after that target. Planes burn fuel: when low on fuel or ammunition, or badly hit, they fly home, land, and take off again once refuelled and rearmed (about a minute). Fixed guns only fire where the nose points; bombs drop as the target passes under. Rifles can't hurt an airfield: it takes explosives, shelling, bombs or 120 s of sabotage.<br>
     1800s eras: cavalry, spearmen and warriors charge any enemy they see close by when idle or attack-moving (the AI's charge from any advance), and a charge that reaches its target shakes it hard. Horsemen and fast warriors ride down units that break. Muskets fire slow, heavy volleys; field guns fire round shot and short-range canister.</p>
     <h3>Intel</h3>
     <p>Hold <kbd>V</kbd>: line-of-sight tool from selected unit to cursor (with nothing selected it works like <kbd>Q</kbd>)<br><kbd>B</kbd> toggle viewshed (what the selected unit can see)<br><kbd>O</kbd> bridge layer: lay its bridge (a 30 × 100 m deck from the vehicle out through the cursor, within 300 m; takes 20 s, anyone can use it, boats pass under)<br><kbd>G</kbd> group selected units (click one to select all, they move at the slowest unit's speed); <kbd>G</kbd> again splits the group; right-click a group with ungrouped units selected to add them to it<br>Hold <kbd>Q</kbd>: line of sight from the cursor, with range rings for your army's weapons (red = hidden by hills, trees or towns)</p>
@@ -107,9 +109,12 @@
 <script src="js/orbats.js"></script>
 <script src="js/units_asia.js"></script>
 <script src="js/units_1800.js"></script>
+<script src="js/units_naval.js"></script>
+<script src="js/units_air.js"></script>
 <script src="js/sim.js"></script>
 <script src="js/logistics.js"></script>
 <script src="js/ai.js"></script>
+<script src="js/air.js"></script>
 <script src="js/render.js"></script>
 <script src="js/ui.js"></script>
 <script src="js/menu.js"></script>

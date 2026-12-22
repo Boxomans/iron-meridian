@@ -20,6 +20,7 @@ const MENU = {
   VICTORY: [
     { name: 'Score', note: 'Zones earn score over time; first to the target wins' },
     { name: 'Capture all', note: 'Hold every zone for 3 minutes to win; at the time limit, most zones wins' },
+    { name: 'Annihilation', note: 'Wipe out every enemy unit on the field (buildings don’t count); a side left with nothing for a minute loses' },
   ],
   POINTS: [1000, 1500, 2000, 3000, 5000, 'Custom'],
   ZONES: [1, 2, 3, 4, 5, 6, 7, 8, 9],
@@ -45,7 +46,7 @@ const MENU = {
     { name: 'Hard', mul: 1.3, note: 'Enemy gets 30% more points and income' },
   ],
   // cont 0 Meridia / 1 Random; mode 0 arena / 1 free; x, y = battle centre (km) for free placement
-  cfg: { side: 0, fb: ORB.DEFAULT.B.slice(), fr: ORB.DEFAULT.R.slice(), lim: 0, cont: 0, mode: 0, region: 1, seed: 0, size: 1, cw: 8, ch: 6, terr: 0, x: -1, y: -1, vic: 0, sea: 0, pts: 2, cp: 2500, zn: 4, inc: 3, len: 1, diff: 1 },
+  cfg: { side: 0, fb: ORB.DEFAULT.B.slice(), fr: ORB.DEFAULT.R.slice(), fn: { B: {}, R: {} }, lim: 0, cont: 0, mode: 0, region: 1, seed: 0, size: 1, cw: 8, ch: 6, terr: 0, x: -1, y: -1, vic: 0, sea: 0, pts: 2, cp: 2500, zn: 4, inc: 3, len: 1, diff: 1 },
   started: false,
   view: { z: 1, cx: 500, cy: 250 },
   pv: { z: 1, cx: 2000, cy: 2000 }, // battle preview view: zoom and centre (m) // continent map view: zoom and centre (km)
@@ -61,16 +62,18 @@ MENU.readHash = function () {
   c.size = num(h.get('m'), 1, 4); c.cw = U.clamp(num(h.get('cw'), 8, 99), 2, MENU.CUSTOM_MAX); c.ch = U.clamp(num(h.get('ch'), 6, 99), 2, MENU.CUSTOM_MAX);
   c.terr = num(h.get('t'), 0, WG.TERRAINS.length - 1);
   c.x = h.get('x') != null ? num(h.get('x'), -10, 9999) / 10 : -1; c.y = h.get('y') != null ? num(h.get('y'), -10, 9999) / 10 : -1;
-  c.pts = num(h.get('p'), 2, 5); c.cp = U.clamp(num(h.get('cp'), 2500, 100000), 100, 100000); c.len = num(h.get('l'), 1, 5); c.diff = num(h.get('d'), 1, 2); c.inc = num(h.get('i'), 3, 5); c.zn = num(h.get('z'), 4, 8); c.vic = num(h.get('v'), 0, 1); c.sea = num(h.get('sea'), 0, 1);
+  c.pts = num(h.get('p'), 2, 5); c.cp = U.clamp(num(h.get('cp'), 2500, 100000), 100, 100000); c.len = num(h.get('l'), 1, 5); c.diff = num(h.get('d'), 1, 2); c.inc = num(h.get('i'), 3, 5); c.zn = num(h.get('z'), 4, 8); c.vic = num(h.get('v'), 0, 2); c.sea = num(h.get('sea'), 0, 1);
   c.side = num(h.get('ps'), 0, 2);
-  const ids = (v, d) => { const l = (v || '').split(',').filter(id => id && ORB.get(id)); return l.length ? [...new Set(l)] : d.slice(); };
-  c.fb = ids(h.get('fb'), ORB.DEFAULT.B); c.fr = ids(h.get('fr'), ORB.DEFAULT.R); c.lim = num(h.get('ul'), 0, 1);
+  // "id" or "id*3" (three of that orbat)
+  c.fn = { B: {}, R: {} };
+  const ids = (v, d, sd) => { const l = []; for (const t of (v || '').split(',')) { const [id, n] = t.split('*'); if (!id || !ORB.get(id) || l.includes(id)) continue; l.push(id); if (+n > 1) c.fn[sd][id] = Math.min(9, +n); } return l.length ? l : d.slice(); };
+  c.fb = ids(h.get('fb'), ORB.DEFAULT.B, 'B'); c.fr = ids(h.get('fr'), ORB.DEFAULT.R, 'R'); c.lim = num(h.get('ul'), 0, 1);
   if (c.cont === 1) c.mode = 1;
   return h.get('go') === '1';
 };
 MENU.hashStr = function (seed) {
   const c = MENU.cfg;
-  let s = `c=${c.cont}&mo=${c.mode}&rg=${c.region}&m=${c.size}&cw=${c.cw}&ch=${c.ch}&t=${c.terr}&p=${c.pts}&cp=${c.cp}&z=${c.zn}&i=${c.inc}&l=${c.len}&d=${c.diff}&v=${c.vic}&sea=${c.sea}&ps=${c.side}&fb=${c.fb.join(',')}&fr=${c.fr.join(',')}&ul=${c.lim}`;
+  let s = `c=${c.cont}&mo=${c.mode}&rg=${c.region}&m=${c.size}&cw=${c.cw}&ch=${c.ch}&t=${c.terr}&p=${c.pts}&cp=${c.cp}&z=${c.zn}&i=${c.inc}&l=${c.len}&d=${c.diff}&v=${c.vic}&sea=${c.sea}&ps=${c.side}&fb=${MENU.forceStr('B')}&fr=${MENU.forceStr('R')}&ul=${c.lim}`;
   if (c.cont === 1) s += `&s=${seed}`;
   return s;
 };
@@ -111,9 +114,10 @@ MENU.build = function () {
   <div class="menubox">
     <div class="menuleft">
       <h1>IRON MERIDIAN</h1>
-      <div class="sub">Tactical command · 1914–1989</div>
+      <div class="sub">Tactical command · 1800–1989</div>
       <div class="mrow"><label>Play as</label><div class="seg">${seg('side', MENU.SIDES)}</div><div class="mnote" id="mSideNote"></div></div>
       <div class="mrow"><label>Forces</label><div class="forces">${['B', 'R'].map(sd => `<div class="fcol"><div class="fhead ${sd === 'B' ? 'side-b' : 'side-r'}">${sd === 'B' ? 'BLUFOR' : 'REDFOR'}</div><div class="fchips" id="mFor${sd}"></div><select class="fadd" data-side="${sd}"></select></div>`).join('')}</div><div class="mnote" id="mNatNote"></div></div>
+      <div class="msets"><div class="mcol">
       <div class="mrow"><label>Unit limits</label><div class="seg">${seg('lim', MENU.LIMITS)}</div><div class="mnote" id="mLimNote"></div></div>
       <div class="mrow"><label>Continent</label><div class="seg">${seg('cont', WG.CONTINENTS)}</div><div class="mnote" id="mContNote"></div></div>
       <div class="mrow" id="rowMode"><label>Battlefield</label><div class="seg">${seg('mode', MENU.MODES)}</div><div class="mnote" id="mModeNote"></div></div>
@@ -124,6 +128,7 @@ MENU.build = function () {
         <label>Front width <input type="range" id="mCh" min="2" max="${MENU.CUSTOM_MAX}" step="1"> <b id="mChV"></b></label>
       </div><div class="mnote" id="mSizeNote"></div></div>
       <div class="mrow"><label>Capture zones</label><div class="seg">${seg('zn', MENU.ZONES)}</div></div>
+      </div><div class="mcol">
       <div class="mrow"><label>Sea zone</label><div class="seg">${seg('sea', MENU.SEA)}</div><div class="mnote" id="mSeaNote"></div></div>
       <div class="mrow"><label>Starting points</label><div class="seg">${seg('pts', MENU.POINTS)}</div>
         <div class="custom" id="mPtsCustom"><label>Points <input type="number" id="mPts" min="100" max="100000" step="100"></label></div>
@@ -132,6 +137,7 @@ MENU.build = function () {
       <div class="mrow"><label>Victory</label><div class="seg">${seg('vic', MENU.VICTORY)}</div><div class="mnote" id="mVicNote"></div></div>
       <div class="mrow"><label>Battle length</label><div class="seg">${seg('len', MENU.LENGTHS)}</div><div class="mnote" id="mLenNote"></div></div>
       <div class="mrow"><label>Opponent</label><div class="seg">${seg('diff', MENU.DIFFS)}</div><div class="mnote" id="mDiffNote"></div></div>
+      </div></div>
       <div class="mbtns">
         <button id="mStart" class="primary big">START</button>
         <button id="mOrbats">Orbats</button>
@@ -164,7 +170,9 @@ MENU.build = function () {
   </div>`;
   el.addEventListener('click', e => {
     const rm = e.target.closest('button[data-rm]');
-    if (rm) { const k = rm.dataset.side === 'B' ? 'fb' : 'fr'; MENU.cfg[k] = MENU.cfg[k].filter(id => id !== rm.dataset.rm); MENU.refresh(); return; }
+    if (rm) { const k = rm.dataset.side === 'B' ? 'fb' : 'fr'; MENU.cfg[k] = MENU.cfg[k].filter(id => id !== rm.dataset.rm); if (MENU.cfg.fn) delete MENU.cfg.fn[rm.dataset.side][rm.dataset.rm]; MENU.refresh(); return; }
+    const cb = e.target.closest('button[data-cnt]');
+    if (cb) { const f = MENU.cfg.fn || (MENU.cfg.fn = { B: {}, R: {} }), m = f[cb.dataset.side]; m[cb.dataset.id] = U.clamp(MENU.ocount(cb.dataset.side, cb.dataset.id) + +cb.dataset.cnt, 1, 9); if (m[cb.dataset.id] === 1) delete m[cb.dataset.id]; MENU.refresh(); return; }
     const vw = e.target.closest('[data-view]');
     if (vw) { ORBUI.open(vw.dataset.view); return; }
     const b = e.target.closest('button[data-k]');
@@ -173,6 +181,7 @@ MENU.build = function () {
     MENU.cfg[k] = +b.dataset.i;
     if (k === 'cont') { MENU.cfg.mode = MENU.cfg.cont === 1 ? 1 : MENU.cfg.mode; if (MENU.cfg.mode === 0 && MENU.cfg.size === 4) MENU.cfg.size = 1; }
     if (k === 'mode' && MENU.cfg.mode === 0 && MENU.cfg.size === 4) MENU.cfg.size = 1;
+    if (k === 'vic' && ch && MENU.cfg.vic === 2) MENU.cfg.len = 5; // annihilation is fought to the finish unless a length is picked
     if (k === 'size' && MENU.isArena() && MENU.cfg.size === 4) MENU.cfg.mode = 1; // custom sizes are free placement only
     MENU.refresh();
     if (!ch) return;
@@ -237,6 +246,8 @@ MENU.initPreviewView = function () {
 };
 MENU.SIDES = [{ name: 'BLUFOR' }, { name: 'REDFOR' }, { name: 'Spectate' }];
 MENU.LIMITS = [{ name: 'Orbat counts', note: 'Each unit can be bought only as many times as its orbat lists (lost units are not replaced)' }, { name: 'Unlimited', note: 'The orbats only decide which units each side can buy; points are the only limit' }];
+MENU.ocount = (sd, id) => (MENU.cfg.fn && MENU.cfg.fn[sd] && MENU.cfg.fn[sd][id]) || 1;
+MENU.forceStr = sd => (sd === 'B' ? MENU.cfg.fb : MENU.cfg.fr).map(id => MENU.ocount(sd, id) > 1 ? id + '*' + MENU.ocount(sd, id) : id).join(',');
 MENU.natOK = () => MENU.cfg.fb.length > 0 && MENU.cfg.fr.length > 0;
 // the "add orbat" list: historical orbats by era, then every nation's full roster, then your own
 MENU.orbOptions = function (taken) {
@@ -270,14 +281,14 @@ MENU.refresh = function (typing) {
   document.getElementById('mModeNote').textContent = MENU.MODES[c.mode].note;
   if (arena) document.getElementById('mRegionNote').textContent = MENU.region().note;
   document.getElementById('mTerrNote').textContent = WG.TERRAINS[c.terr].note + ' — or click the map';
-  document.getElementById('mLenNote').textContent = !L.min ? (c.vic === 1 ? 'No time limit — the battle ends when one side holds every zone' : `No time limit — first to ${L.goal} score wins`) : c.vic === 1 ? `Time limit ${L.min} minutes` : `First to ${L.goal} score, or the leader after ${L.min} minutes`;
+  document.getElementById('mLenNote').textContent = c.vic === 2 ? (L.min ? `Time limit ${L.min} minutes: then whoever destroyed more points of the other wins` : 'No time limit — the battle ends when one side is wiped out') : !L.min ? (c.vic === 1 ? 'No time limit — the battle ends when one side holds every zone' : `No time limit — first to ${L.goal} score wins`) : c.vic === 1 ? `Time limit ${L.min} minutes` : `First to ${L.goal} score, or the leader after ${L.min} minutes`;
   document.getElementById('mVicNote').textContent = MENU.VICTORY[c.vic].note;
   document.getElementById('mSeaNote').textContent = c.sea ? (MENU.seaMissing ? 'This map has no open water both sides can reach: no sea zone' : MENU.SEA[1].note) : '';
   document.getElementById('mDiffNote').textContent = MENU.DIFFS[c.diff].note;
   const esc = U.esc || (t => t);
   for (const sd of ['B', 'R']) {
     const ids = sd === 'B' ? c.fb : c.fr;
-    document.getElementById('mFor' + sd).innerHTML = ids.map(id => { const o = ORB.get(id); return o ? `<span class="fchip"><a data-view="${id}" title="View this orbat">${esc(o.auto ? NATION[o.nation].name + ' — all units (' + ERA[o.era].short + ')' : o.name)}</a><button data-rm="${id}" data-side="${sd}" title="Remove">×</button></span>` : ''; }).join('') || '<span class="dim">No orbat</span>';
+    document.getElementById('mFor' + sd).innerHTML = ids.map(id => { const o = ORB.get(id); return o ? `<span class="fchip"><a data-view="${id}" title="${esc(o.auto ? NATION[o.nation].name + ' — all units' : o.name)} — click to view">${esc(o.auto ? NATION[o.nation].name + ' — all units (' + ERA[o.era].short + ')' : o.name)}</a><span class="fcount" title="How many of this orbat the side gets: multiplies every unit count"><button data-cnt="-1" data-id="${id}" data-side="${sd}">−</button><b>×${MENU.ocount(sd, id)}</b><button data-cnt="1" data-id="${id}" data-side="${sd}">+</button></span><button data-rm="${id}" data-side="${sd}" title="Remove">×</button></span>` : ''; }).join('') || '<span class="dim">No orbat</span>';
     document.querySelector(`#menu select.fadd[data-side="${sd}"]`).innerHTML = MENU.orbOptions(ids);
   }
   document.getElementById('mLimNote').textContent = MENU.LIMITS[c.lim].note;
@@ -342,7 +353,7 @@ MENU.drawPreview = function () {
   const cv = document.getElementById('mPreview'), ctx = cv.getContext('2d'), DPR = 1.5;
   // the preview takes the map's shape: full width, height between 160 and 440 px
   const CW = 600, CH = Math.round(U.clamp(CW * T.WY / T.WX, 160, 440));
-  if (cv.width !== CW * DPR || cv.height !== CH * DPR) { cv.width = CW * DPR; cv.height = CH * DPR; cv.style.height = CH + 'px'; }
+  if (cv.width !== CW * DPR || cv.height !== CH * DPR) { cv.width = CW * DPR; cv.height = CH * DPR; cv.style.height = 'auto'; cv.style.aspectRatio = CW + ' / ' + CH; }
   const pv = MENU.pv, k = Math.min(cv.width / T.WX, cv.height / T.WY) * pv.z;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.fillStyle = '#0d0f0c'; ctx.fillRect(0, 0, cv.width, cv.height);
@@ -565,11 +576,11 @@ MENU.start = function () {
   const c = MENU.cfg, L = MENU.LENGTHS[c.len], D = MENU.DIFFS[c.diff], pts = MENU.points();
   MENU.generate();
   G.VICTORY = L.goal; G.TIME_LIMIT = L.min ? L.min * 60 : Infinity;
-  G.mode = c.vic === 1 ? 'conquest' : 'score';
+  G.mode = c.vic === 1 ? 'conquest' : c.vic === 2 ? 'annihilation' : 'score';
   G.aiMul = D.mul;
   G.incMul = MENU.INCOME[c.inc].mul;
   // sides and nations
-  G.roster = { B: ORB.roster(c.fb, c.lim === 1), R: ORB.roster(c.fr, c.lim === 1) };
+  G.roster = { B: ORB.roster(c.fb, c.lim === 1, id => MENU.ocount('B', id)), R: ORB.roster(c.fr, c.lim === 1, id => MENU.ocount('R', id)) };
   G.spectate = c.side === 2;
   if (G.spectate) { G.player = 'S'; G.sides.B.pts = G.sides.R.pts = pts; G.aiMul = 1; } // both computer sides on equal terms
   else {

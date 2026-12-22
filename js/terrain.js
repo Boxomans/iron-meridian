@@ -33,6 +33,21 @@ T.waterDist = function (x, y) {
   }
   return best;
 };
+// a bridge deck cell near (x, y), ahead of the mover toward (tx, ty): the one that gets it closest to there
+T.deckToward = function (x, y, tx, ty, r) {
+  if (!T.deck) return null;
+  const C = T.CELL, i0 = Math.floor((x - r) / C), i1 = Math.floor((x + r) / C), j0 = Math.floor((y - r) / C), j1 = Math.floor((y + r) / C);
+  let best = null, bs = Infinity;
+  for (let j = Math.max(0, j0); j <= Math.min(T.NY - 1, j1); j++) for (let i = Math.max(0, i0); i <= Math.min(T.NX - 1, i1); i++) {
+    if (T.deck[j * T.NX + i] !== 1) continue;
+    const cx = (i + 0.5) * C, cy = (j + 0.5) * C, dm = U.dist(x, y, cx, cy);
+    if (dm > r || dm < C * 0.6) continue;
+    if ((cx - x) * (tx - x) + (cy - y) * (ty - y) <= 0) continue; // not behind us
+    const sc = U.dist(cx, cy, tx, ty) + dm * 0.5;
+    if (sc < bs) { bs = sc; best = { x: cx, y: cy }; }
+  }
+  return best;
+};
 T.wetAt = (x, y) => T.typeAt(x, y) === T.WATER && !T.deckAt(x, y);
 T.riverAt = function (x, y) { const i = U.clamp((x / T.CELL) | 0, 0, T.NX - 1), j = U.clamp((y / T.CELL) | 0, 0, T.NY - 1); return T.river ? T.river[j * T.NX + i] === 1 : false; };
 T.typeAt = function (x, y) {
@@ -542,6 +557,16 @@ T.layBridge = function (cx, cy, ang) {
     if (T.type[k] === T.WATER) T.deck[k] = 1; else T.type[k] = T.ROAD;
   }
   return { x0, y0, x1, y1 };
+};
+// paint a laid bridge into the map image (and minimap) in the road style, so it looks like part of the map
+T.bakeBridge = function (cx, cy, ang) {
+  if (!T.canvas) return false;
+  const k = T.canvas.width / T.WX, x = T.canvas.getContext('2d');
+  x.save(); x.scale(k, k); x.translate(cx, cy); x.rotate(ang);
+  R.drawBridge(x, 0, 0, 0, 1, 1);
+  x.restore();
+  if (T.mini) T.mini.getContext('2d').drawImage(T.canvas, 0, 0, T.mini.width, T.mini.height);
+  return true;
 };
 T.pickZones = function (opts) {
   const WX = T.WX, WY = T.WY, LINE = T.layout === 'line';

@@ -755,25 +755,25 @@ H('c_us_pbr', 'PBR Mk II', 'US', 'cw', 'NAV', 35, boat({ hp: 4, speed: 52, crew:
 H('c_us_mk3', 'Mk III Patrol Boat', 'US', 'cw', 'NAV', 60, boat({ hp: 7, speed: 55, crew: 9, weapons: [['BOFORS40'], ['M2HB'], ['M60']] }));
 H('c_su_shmel', 'Project 1204 Shmel', 'SU', 'cw', 'NAV', 65, boat({ armor: [1, 1, 1, 0], hp: 8, speed: 45, stealth: 0.85, crew: 10, weapons: [['D56T'], ['KPVT'], ['PKT']] }));
 // ---- bridging equipment: each vehicle carries one span (a 30 m x 100 m road deck in the game) and lays it where it is told
-const avlb = o => Object.assign({ cat: 'SUP', hp: 10, optics: OP.poor, stealth: 1.1, bridge: 1, weapons: [] }, o);
-H('w2uk_ark', 'Churchill ARK II', 'UK', 'ww2', 'SUP', 40, avlb({ armor: [5, 3, 2, 1], speed: 20 }));
-H('w2uk_valbr', 'Valentine Bridgelayer', 'UK', 'ww2', 'SUP', 30, avlb({ armor: [4, 2, 1, 1], speed: 24 }));
-H('w2de_brl4', 'Brückenleger IV', 'DE', 'ww2', 'SUP', 35, avlb({ armor: [2, 1, 1, 0], speed: 38 }));
-H('w2su_t26br', 'ST-26 bridgelayer', 'SU', 'ww2', 'SUP', 25, avlb({ armor: [1, 1, 0, 0], speed: 30 }));
-H('e_us_m48avlb', 'M48 AVLB', 'US', 'ecw', 'SUP', 45, avlb({ armor: [7, 3, 2, 1], speed: 48 }));
-H('e_uk_centavlb', 'Centurion AVLB (FV4002)', 'UK', 'ecw', 'SUP', 45, avlb({ armor: [7, 3, 2, 1], speed: 35 }));
-H('e_su_mtu', 'MTU (T-54)', 'SU', 'ecw', 'SUP', 40, avlb({ armor: [8, 3, 2, 1], speed: 48 }));
-H('c_us_m60avlb', 'M60 AVLB', 'US', 'cw', 'SUP', 50, avlb({ armor: [10, 4, 2, 1], speed: 48 }));
-H('c_uk_chavlb', 'Chieftain AVLB', 'UK', 'cw', 'SUP', 55, avlb({ armor: [12, 5, 2, 2], speed: 48 }));
-H('c_frg_biber', 'Biber (Leopard 1 AVLB)', 'FRG', 'cw', 'SUP', 50, avlb({ armor: [8, 3, 2, 1], speed: 62 }));
-H('c_fr_pa', 'AMX-30 PAA bridgelayer', 'FR', 'cw', 'SUP', 50, avlb({ armor: [8, 3, 2, 1], speed: 62 }));
-H('c_su_mtu72', 'MTU-72', 'SU', 'cw', 'SUP', 50, avlb({ armor: [12, 4, 2, 1], speed: 60 }));
-H('c_gdr_blg60', 'BLG-60M', 'GDR', 'cw', 'SUP', 45, avlb({ armor: [9, 3, 2, 1], speed: 50 }));
-H('c_pl_blg67', 'BLG-67M', 'PL', 'cw', 'SUP', 45, avlb({ armor: [9, 3, 2, 1], speed: 50 }));
-H('c_cs_mt55', 'MT-55A', 'CS', 'cw', 'SUP', 45, avlb({ armor: [9, 3, 2, 1], speed: 50 }));
-H('c_eg_mtu', 'MTU-55 (Egypt)', 'EG', 'cw', 'SUP', 40, avlb({ armor: [9, 3, 2, 1], speed: 50 }));
-H('c_sy_mtu', 'MTU-55 (Syria)', 'SY', 'cw', 'SUP', 40, avlb({ armor: [9, 3, 2, 1], speed: 50 }));
-H('c_iq_mtu', 'MTU-55 (Iraq)', 'IQ', 'cw', 'SUP', 40, avlb({ armor: [9, 3, 2, 1], speed: 50 }));
+const avlb = o => Object.assign({ cat: 'LOG', hp: 10, optics: OP.poor, stealth: 1.1, bridge: 1, weapons: [] }, o);
+H('w2uk_ark', 'Churchill ARK II', 'UK', 'ww2', 'LOG', 40, avlb({ armor: [5, 3, 2, 1], speed: 20 }));
+H('w2uk_valbr', 'Valentine Bridgelayer', 'UK', 'ww2', 'LOG', 30, avlb({ armor: [4, 2, 1, 1], speed: 24 }));
+H('w2de_brl4', 'Brückenleger IV', 'DE', 'ww2', 'LOG', 35, avlb({ armor: [2, 1, 1, 0], speed: 38 }));
+H('w2su_t26br', 'ST-26 bridgelayer', 'SU', 'ww2', 'LOG', 25, avlb({ armor: [1, 1, 0, 0], speed: 30 }));
+H('e_us_m48avlb', 'M48 AVLB', 'US', 'ecw', 'LOG', 45, avlb({ armor: [7, 3, 2, 1], speed: 48 }));
+H('e_uk_centavlb', 'Centurion AVLB (FV4002)', 'UK', 'ecw', 'LOG', 45, avlb({ armor: [7, 3, 2, 1], speed: 35 }));
+H('e_su_mtu', 'MTU (T-54)', 'SU', 'ecw', 'LOG', 40, avlb({ armor: [8, 3, 2, 1], speed: 48 }));
+H('c_us_m60avlb', 'M60 AVLB', 'US', 'cw', 'LOG', 50, avlb({ armor: [10, 4, 2, 1], speed: 48 }));
+H('c_uk_chavlb', 'Chieftain AVLB', 'UK', 'cw', 'LOG', 55, avlb({ armor: [12, 5, 2, 2], speed: 48 }));
+H('c_frg_biber', 'Biber (Leopard 1 AVLB)', 'FRG', 'cw', 'LOG', 50, avlb({ armor: [8, 3, 2, 1], speed: 62 }));
+H('c_fr_pa', 'AMX-30 PAA bridgelayer', 'FR', 'cw', 'LOG', 50, avlb({ armor: [8, 3, 2, 1], speed: 62 }));
+H('c_su_mtu72', 'MTU-72', 'SU', 'cw', 'LOG', 50, avlb({ armor: [12, 4, 2, 1], speed: 60 }));
+H('c_gdr_blg60', 'BLG-60M', 'GDR', 'cw', 'LOG', 45, avlb({ armor: [9, 3, 2, 1], speed: 50 }));
+H('c_pl_blg67', 'BLG-67M', 'PL', 'cw', 'LOG', 45, avlb({ armor: [9, 3, 2, 1], speed: 50 }));
+H('c_cs_mt55', 'MT-55A', 'CS', 'cw', 'LOG', 45, avlb({ armor: [9, 3, 2, 1], speed: 50 }));
+H('c_eg_mtu', 'MTU-55 (Egypt)', 'EG', 'cw', 'LOG', 40, avlb({ armor: [9, 3, 2, 1], speed: 50 }));
+H('c_sy_mtu', 'MTU-55 (Syria)', 'SY', 'cw', 'LOG', 40, avlb({ armor: [9, 3, 2, 1], speed: 50 }));
+H('c_iq_mtu', 'MTU-55 (Iraq)', 'IQ', 'cw', 'LOG', 40, avlb({ armor: [9, 3, 2, 1], speed: 50 }));
 // ---- Cold War fast attack craft: guns, and the first anti-ship missiles (these lock on to boats only)
 Object.assign(W, {
   MK34_3IN: { n: '3"/50 Mk 34', k: 'KE', rg: 2600, rh: 3500, ap: 4, he: 1.0, sup: 16, acc: 0.42, mov: 0.25, rt: 2.4, am: 60 },

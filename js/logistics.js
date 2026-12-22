@@ -18,17 +18,52 @@ L.ammoFrac = function (u) {
 };
 L.lowAmmo = u => L.ammoFrac(u) < L.LOW ||
   u.weapons.some((s, i) => s.max > 0 && s.ammo / s.max < 0.25 && (i === 0 || s.w.ind || s.w.ms || s.w.ap >= 8));
+// badly damaged vehicles (a third of their strength or less) go back too: the depot patches them up while they rearm.
+// Infantry can't be made whole there, so they stay
+L.HURT = 0.33;
+L.hurt = u => !u.isInf && u.hp < u.def.hp * L.HURT;
+L.needsSup = u => L.lowAmmo(u) || L.hurt(u);
 L.isTruck = u => u.def.supply > 0 && !u.def.depot;
 L.depots = side => G.units.filter(u => u.alive && u.side === side && u.def.depot);
+// air defence also draws ammunition from its own side's airfields, which keep their own stocks for it (see L.fieldTick)
+L.FIELD_R = 400;
+L.fieldServes = (f, u) => f.def.airfield && u.def.cat === 'AA';
 L.nearestDepot = function (u, minSupply) {
   let best = null, bd = Infinity;
-  for (const d of L.depots(u.side)) {
+  const src = u.def.cat === 'AA' ? L.depots(u.side).concat(G.units.filter(f => f.alive && f.side === u.side && f.def.airfield)) : L.depots(u.side);
+  for (const d of src) {
+    if (d.def.airfield) { const dd = U.dist(u.x, u.y, d.x, d.y); if (dd < bd) { bd = dd; best = d; } continue; }
     if (d.supply < (minSupply || 1) || (u.isHeli && d.noHeli)) continue;
     const dd = U.dist(u.x, u.y, d.x, d.y);
     if (dd < bd) { bd = dd; best = d; }
   }
   return best;
 };
+
+// ---- the sea side of supply ----
+// a depot is coastal for a boat when open water the boat can reach lies within ~180 m of it; the spot is
+// remembered per depot and per stretch of water
+L.coastSpot = function (u, d) {
+  const CP = Path.comps && Path.comps.boat, NC = Path.NC, NGX = Path.NGX;
+  const comp = CP ? CP[U.clamp((u.y / NC) | 0, 0, Path.NGY - 1) * NGX + U.clamp((u.x / NC) | 0, 0, NGX - 1)] : 0;
+  d.coast = d.coast || {};
+  if (d.coast[comp] === undefined) {
+    const p = AI.waterNear(u, d.x, d.y, 0);
+    d.coast[comp] = p && U.dist(p.x, p.y, d.x, d.y) <= 180 ? p : null;
+  }
+  return d.coast[comp];
+};
+L.nearestCoastDepot = function (u, minSupply) {
+  let best = null, bd = Infinity;
+  for (const d of L.depots(u.side)) {
+    if (d.supply < (minSupply || 1)) continue;
+    const p = L.coastSpot(u, d); if (!p) continue;
+    const dd = U.dist(u.x, u.y, p.x, p.y);
+    if (dd < bd) { bd = dd; best = { depot: d, x: p.x, y: p.y }; }
+  }
+  return best;
+};
+L.isBoat = u => u.def.type === 'boat';
 
 // ---- depots ----
 L.establish = function (units) {
@@ -57,15 +92,16 @@ L.ORDERS = {
   // drive to a depot, rearm and repair, then return to where the unit was
   resupply(u, o, dt) {
     if (!o.depot.alive) {
-      const nd = L.nearestDepot(u, 20);
-      if (!nd) { u.nextOrder(); return; }
-      o.depot = nd;
+      if (L.isBoat(u)) { const c = L.boatSource(u); if (!c) { u.nextOrder(); return; } o.depot = c.depot; o.wx = c.x; o.wy = c.y; }
+      else { const nd = L.nearestDepot(u, 20); if (!nd) { u.nextOrder(); return; } o.depot = nd; }
     }
-    const d = o.depot;
-    if (U.dist(u.x, u.y, d.x, d.y) > 110) { u.goTo(d.x, d.y, 'fast', dt, false); return; }
+    const d = o.depot, dsup = d.def.airfield ? 100 : d.supply;
+    const gx = o.wx != null ? o.wx : d.x, gy = o.wy != null ? o.wy : d.y;  // boats wait on the water by the depot
+    const near = d.def.airfield ? L.FIELD_R * 0.6 : 110;
+    if (U.dist(u.x, u.y, gx, gy) > (o.wx != null ? 40 : near) && U.dist(u.x, u.y, d.x, d.y) > near) { u.goTo(gx, gy, 'fast', dt, false); return; }
     o.wait = (o.wait || 0) + dt;
     const full = L.ammoFrac(u) > 0.98 && (u.isInf || u.hp >= u.def.hp - 0.05);
-    if (full || d.supply < 5 || o.wait > (u.isHeli ? G.HELI_RELOAD + 60 : 90)) {
+    if (full || dsup < 5 || o.wait > (u.isHeli ? G.HELI_RELOAD + 60 : 90)) {
       u.orders = o.rest && o.rest.length ? o.rest : [{ t: 'move', x: o.rx, y: o.ry, mode: 'fast', face: o.face, area: o.area || null }];
       u.path = null;
       if (u.side === G.player && full) G.msg(`${u.def.name} resupplied, returning to the line`);
@@ -76,7 +112,8 @@ L.ORDERS = {
     const tg = o.target;
     if (!tg || !tg.alive || tg.mountedIn) { u.nextOrder(); return; }
     const near = o.refill ? 110 : 120;
-    if (U.dist(u.x, u.y, tg.x, tg.y) > near) { u.goTo(tg.x, tg.y, 'fast', dt, !o.refill); return; }
+    if (o.wx != null) { if (U.dist(u.x, u.y, o.wx, o.wy) > 40 && U.dist(u.x, u.y, tg.x, tg.y) > near) { u.goTo(o.wx, o.wy, 'fast', dt, false); return; } }
+    else if (U.dist(u.x, u.y, tg.x, tg.y) > near) { u.goTo(tg.x, tg.y, 'fast', dt, !o.refill); return; }
     o.wait = (o.wait || 0) + dt;
     if (o.refill) { if (u.supply >= u.def.supply * 0.98 || tg.supply < 5 || o.wait > 120) u.nextOrder(); }
     else if (L.ammoFrac(tg) > 0.95 || u.supply < 5 || o.wait > 60) u.nextOrder();
@@ -140,7 +177,15 @@ L.tick = function (dt) {
     if (!u.alive || u.mountedIn || u.routed || u.def.static) continue;
     if (u.autoSup && !L.isTruck(u)) {
       const busy = u.orders[0] && u.orders[0].t === 'resupply';
-      if (!busy && L.lowAmmo(u)) {
+      if (!busy && L.needsSup(u) && L.isBoat(u)) {
+        // boats: a coastal depot's water spot, or a supply boat with something left
+        const c = L.boatSource(u);
+        if (c) {
+          const post = u.post && U.dist(u.post.x, u.post.y, u.x, u.y) < 3000 ? u.post : { x: u.x, y: u.y, face: u.heading };
+          u.orders = [{ t: 'resupply', depot: c.depot, wx: c.x, wy: c.y, rx: post.x, ry: post.y, face: post.face, rest: [] }]; u.path = null;
+          if (u.side === G.player) G.msg(`${u.def.name} ${L.lowAmmo(u) ? 'low on ammo' : 'badly damaged'}, going to resupply`);
+        }
+      } else if (!busy && L.needsSup(u)) {
         const d = L.nearestDepot(u, 20);
         if (d) {
           // where to come back to: the rest of its own move orders (e.g. still driving to its line slot),
@@ -148,11 +193,12 @@ L.tick = function (dt) {
           const rest = u.orders.filter(o => o.t === 'move' && !o.auto && !o.rout);
           const post = u.post && U.dist(u.post.x, u.post.y, u.x, u.y) < 1500 ? u.post : { x: u.x, y: u.y, face: u.faceDir != null ? u.faceDir : u.heading };
           u.orders = [{ t: 'resupply', depot: d, rx: post.x, ry: post.y, face: post.face, area: post.area || null, rest }]; u.path = null;
-          if (u.side === G.player) G.msg(`${u.def.name} low on ammo, returning to depot`);
+          if (u.side === G.player) G.msg(`${u.def.name} ${L.lowAmmo(u) ? 'low on ammo' : 'badly damaged'}, returning to ${d.def.airfield ? 'the airfield' : 'depot'}`);
         }
       }
     }
-    if (u.autoLog && L.isTruck(u) && !u.orders.length) L.planRun(u, claimed);
+    if (u.isInf && !(u.orders[0] && u.orders[0].sabotage)) L.sabotageSeek(u);
+    if (u.autoLog && L.isTruck(u) && !u.orders.length) (L.isBoat(u) ? L.planBoatRun : L.planRun)(u, claimed);
     if (!u.orders.length && u.crossT != null) u.crossT = null; // stopped before crossing: preparation is lost
     // AI units re-plan when fresh losses show up on the route ahead
     if (u.side !== G.player && u.path && u.pathDV !== Path.dangerVer[u.side]) {
@@ -204,6 +250,81 @@ L.planRun = function (u, claimed) {
   else if (U.dist(u.x, u.y, depot.x, depot.y) > 250) u.orders = [{ t: 'move', x: depot.x, y: depot.y + 80, mode: 'fast' }];
 };
 
+// where a boat gets ammo: the nearest coastal depot's water spot, or the nearest supply boat that has some
+L.boatSource = function (u) {
+  const c = L.nearestCoastDepot(u, 20);
+  let best = c ? { depot: c.depot, x: c.x, y: c.y, d: U.dist(u.x, u.y, c.x, c.y) } : null;
+  for (const s of G.units) {
+    if (s === u || !s.alive || s.side !== u.side || !L.isBoat(s) || !(s.supply > 50)) continue;
+    const dd = U.dist(u.x, u.y, s.x, s.y);
+    if (!best || dd < best.d) best = { depot: s, x: null, y: null, d: dd };
+  }
+  return best;
+};
+// supply boat run: serve the nearest friendly boat short of ammo, else refill at a coastal depot, else keep
+// station near the fleet (anything within 200 m of it on the shore is supplied too)
+L.planBoatRun = function (u, claimed) {
+  const coast = L.nearestCoastDepot(u, 20);
+  if (u.supply < u.def.supply * 0.25) {
+    if (coast) u.orders = [{ t: 'logi', target: coast.depot, refill: true, wx: coast.x, wy: coast.y }];
+    else if (u.side === G.player && (u.noCoastMsgT || 0) < G.time) { u.noCoastMsgT = G.time + 60; G.msg(`${u.def.name} is low and has no coastal depot to refill at: set up a depot near the shore`, u.side); }
+    if (coast || u.supply <= 0) return;
+  }
+  let best = null, bd = Infinity;
+  for (const c of G.units) {
+    if (!c.alive || c.mountedIn || c.side !== u.side || !L.isBoat(c) || c.def.supply || claimed.has(c)) continue;
+    if (L.ammoFrac(c) > L.CLIENT_AMMO && c.hp >= c.def.hp - 0.05) continue;
+    const dd = U.dist(u.x, u.y, c.x, c.y);
+    if (dd < bd) { bd = dd; best = c; }
+  }
+  if (best) { claimed.add(best); u.orders = [{ t: 'logi', target: best }]; return; }
+  if (coast && u.supply < u.def.supply * 0.98) { u.orders = [{ t: 'logi', target: coast.depot, refill: true, wx: coast.x, wy: coast.y }]; return; }
+  // idle: wait a little behind the middle of the fleet (or by the coastal depot when there is no fleet)
+  const fleet = G.units.filter(c => c.alive && c.side === u.side && L.isBoat(c) && !c.def.supply);
+  if (!fleet.length) { if (coast && U.dist(u.x, u.y, coast.x, coast.y) > 150) u.orders = [{ t: 'move', x: coast.x, y: coast.y, mode: 'fast' }]; return; }
+  let fx = 0, fy = 0; for (const c of fleet) { fx += c.x; fy += c.y; } fx /= fleet.length; fy /= fleet.length;
+  const back = u.side === 'B' ? -400 : 400, p = AI.waterNear(u, fx + back, fy, u.id * 7);
+  if (p && U.dist(u.x, u.y, p.x, p.y) > 300) u.orders = [{ t: 'move', x: p.x, y: p.y, mode: 'fast' }];
+};
+
+// ---- sabotage: enemy infantry in among a depot's crates wreck it in 120 s (faster with more of them, up to
+// three units); the work is lost slowly when nobody is at it. Infantry without explosives are sent to do it
+L.SAB_T = 120; L.SAB_R = 25;
+L.sabotageTick = function () {
+  for (const d of G.units) {
+    if (!d.alive || !(d.def.depot || d.def.airfield)) continue;
+    let n = 0, by = null;
+    for (const u of G.units) {
+      if (!u.alive || u.side === d.side || u.routed || !G.canSabotage(u)) continue;
+      if (U.dist(u.x, u.y, d.x, d.y) <= L.SAB_R) { n++; by = u; }
+    }
+    if (n) {
+      if (!d.sab && d.side === G.player) G.msg(`Enemy infantry are sabotaging your ${d.def.airfield ? 'airfield' : 'supply depot'}!`, d.side);
+      d.sab = (d.sab || 0) + Math.min(3, n);
+      if (d.sab >= L.SAB_T) { G.fx({ k: 'boom', x: d.x, y: d.y, r: 25, life: 1.2 }); G.kill(d, by.side); if (by.side === G.player) G.msg(`Enemy ${d.def.airfield ? 'airfield' : 'supply depot'} destroyed`, by.side); }
+    } else if (d.sab) d.sab = Math.max(0, d.sab - 0.5);
+  }
+};
+// infantry that can't hurt a depot any other way go after one they can see within 300 m, when they are idle or
+// advancing and not busy shooting; afterwards an idle unit returns to where it was
+L.sabotageSeek = function (u) {
+  if (!G.canSabotage(u) || u.supp > 50 || G.phase !== 'battle') return;
+  const o = u.orders[0], ai = u.side !== G.player;
+  if (o && !(o.auto && o.t !== 'attack') && !(o.t === 'move' && (o.mode === 'attack' || (ai && !o.rout))) && o.t !== 'area') return;
+  if (u.weapons.some(s => s.target)) return;
+  let best = null, bd = 300;
+  for (const d of G.units) {
+    if (!d.alive || !(d.def.depot || d.def.airfield) || d.side === u.side || !d.visible[u.side]) continue;
+    if (u.maxRangeVs(d) > 0) continue; // it has explosives or AT weapons: it shoots instead
+    const dd = U.dist(u.x, u.y, d.x, d.y);
+    if (dd < bd) { bd = dd; best = d; }
+  }
+  if (!best) return;
+  const idle = !o || o.t === 'area' || o.auto;
+  if (idle && !u.orders.some(x => x.chargeHome)) u.orders.unshift({ t: 'move', x: u.x, y: u.y, face: u.faceDir != null ? u.faceDir : u.heading, mode: 'normal', auto: true, chargeHome: true });
+  u.orders.unshift({ t: 'attack', target: best, auto: true, sabotage: true }); u.path = null;
+};
+
 // ---- once per second, from G.supplyTick: depots refill trucks and receive supply from the rear ----
 L.depotTick = function () {
   for (const d of G.units) {
@@ -215,5 +336,27 @@ L.depotTick = function () {
       if (n > 0) { t.supply += n; d.supply -= n; }
     }
     d.supply = Math.min(d.def.supply, d.supply + L.DEPOT_REGEN);
+  }
+};
+
+// airfields rearm and patch up the air defence around them (within L.FIELD_R), from their own stocks
+L.fieldTick = function () {
+  for (const f of G.units) {
+    if (!f.alive || !f.def.airfield) continue;
+    for (const u of G.units) {
+      if (!u.alive || u.mountedIn || u.side !== f.side || !L.fieldServes(f, u) || U.dist(f.x, f.y, u.x, u.y) > L.FIELD_R) continue;
+      for (const ws of u.weapons) if (ws.ammo < ws.max) ws.ammo = Math.min(ws.max, ws.ammo + Math.max(1, Math.ceil(ws.max * 0.05)));
+      if (u.hp < u.def.hp) u.hp = Math.min(u.def.hp, u.hp + 0.1);
+    }
+  }
+};
+
+// warships out in the rear water area restock from the fleet's own colliers and ammunition ships: a full load in L.FLEET_T seconds
+L.FLEET_T = 240;
+L.fleetTick = function () {
+  for (const u of G.units) {
+    if (!u.alive || !u.def.warship || A.onMap(u.x, u.y)) continue;
+    for (const s of u.weapons) if (s.ammo < s.max) { s.acc = (s.acc || 0) + s.max / L.FLEET_T; const n = Math.floor(s.acc); if (n) { s.ammo = Math.min(s.max, s.ammo + n); s.acc -= n; } }
+    if (u.hp < u.def.hp) u.hp = Math.min(u.def.hp, u.hp + u.def.hp / (L.FLEET_T * 3));
   }
 };

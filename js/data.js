@@ -98,7 +98,7 @@ const W = {
 
 const CATS = [
   ['LOG', 'Logistics'], ['INF', 'Infantry'], ['SUP', 'Support / AT'], ['TNK', 'Tanks'],
-  ['REC', 'Recon'], ['AA', 'Air defence'], ['ART', 'Artillery'], ['HEL', 'Helicopters'], ['NAV', 'Boats'],
+  ['REC', 'Recon'], ['AA', 'Air defence'], ['ART', 'Artillery'], ['HEL', 'Helicopters'], ['AIR', 'Aircraft'], ['NAV', 'Boats'],
 ];
 const DEFS = {}, UNIT_LIST = [];
 function UD(key, name, side, cat, cost, o) {
@@ -119,7 +119,7 @@ UD('b_hmmwv_cp', 'HMMWV Command', 'B', 'LOG', 45, { cmd: true, move: 'wheel', ar
 UD('b_m35', 'M35 Supply Truck', 'B', 'LOG', 35, { move: 'wheel', armor: [0, 0, 0, 0], speed: 70, supply: 500, optics: OP.poor });
 UD('b_hemtt', 'HEMTT Supply', 'B', 'LOG', 60, { move: 'wheel', armor: [1, 0, 0, 0], speed: 75, supply: 1100, optics: OP.poor });
 UD('b_depot_truck', 'M977 Depot Truck', 'B', 'LOG', 80, { move: 'wheel', armor: [1, 0, 0, 0], speed: 65, supply: 1500, depotKit: true, optics: OP.poor });
-UD('b_depot', 'Supply Depot', 'B', 'LOG', 120, { buy: false, static: true, depot: true, speed: 0, hp: 20, armor: [1, 1, 1, 1], supply: 8000, optics: OP.poor, stealth: 0.6 });
+UD('b_depot', 'Supply Depot', 'B', 'LOG', 120, { buy: false, static: true, depot: true, speed: 0, hp: 20, armor: [0, 0, 0, 0], supply: 8000, optics: OP.poor, stealth: 0.6 });
 // transports (bought with their infantry)
 UD('b_m113', 'M113A2', 'B', 'TRN', 20, { buy: false, armor: [2, 1, 1, 1], weapons: [['M2HB']] });
 UD('b_m2a1', 'M2A1 Bradley', 'B', 'TRN', 65, { buy: false, armor: [4, 2, 1, 1], optics: OP.good, weapons: [['M242'], ['TOW2', 5]] });

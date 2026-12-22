@@ -31,9 +31,12 @@ R.draw = function () {
   c.fillStyle = '#0d0f0c'; c.fillRect(0, 0, R.W, R.H);
   R.worldTransform(c);
   c.imageSmoothingEnabled = true;
+  A.drawOuter(c);
   c.drawImage(T.canvas, 0, 0, T.WX, T.WY);
+  A.drawEdge(c, px);
+  A.drawFields(c);
   // laid bridges (and spans being launched)
-  for (const b of G.bridges) R.drawBridge(c, b.x, b.y, b.ang, 1, px);
+  for (const b of G.bridges) if (!b.baked) R.drawBridge(c, b.x, b.y, b.ang, 1, px);
   for (const u of G.units) { const o = u.alive && u.orders[0]; if (o && o.t === 'bridge' && o.at) R.drawBridge(c, o.x, o.y, o.ang, Math.min(1, o.layT / G.BRIDGE_TIME), px); }
   // edge of ground too steep for vehicles (infantry can still climb it; the dark hatched cores are cliffs nobody can)
   if (T.steepPath) {
@@ -47,6 +50,7 @@ R.draw = function () {
   if (G.phase === 'deploy' || UI.mode === 'place') {
     for (const s of ['B', 'R']) {
       if (s !== G.player && G.phase !== 'deploy') continue;
+      A.drawZone(c, s, px);
       const dz = G.deployZone(s);
       c.fillStyle = s === 'B' ? 'rgba(80,140,255,0.13)' : 'rgba(255,90,70,0.10)';
       c.fillRect(dz.x0, dz.y0, dz.x1 - dz.x0, dz.y1 - dz.y0);
@@ -215,13 +219,10 @@ R.draw = function () {
 R.drawBridge = function (c, x, y, ang, frac, px) {
   const L = T.BRIDGE_L, Wd = T.BRIDGE_W;
   c.save(); c.translate(x, y); c.rotate(ang);
+  // drawn like the map's own roads: dark casing, sandy deck (T.bakeBridge paints finished ones into the map image)
   const x0 = -L / 2, len = L * frac;
-  c.fillStyle = 'rgba(0,0,0,0.35)'; c.fillRect(x0 + 2, -Wd / 2 + 3, len, Wd);
-  c.fillStyle = '#6b6450'; c.fillRect(x0, -Wd / 2, len, Wd);
-  c.fillStyle = '#a39a7c'; c.fillRect(x0, -Wd / 2 + 4, len, Wd - 8);
-  c.strokeStyle = 'rgba(60,54,40,0.8)'; c.lineWidth = Math.max(0.6, 1 * px);
-  c.beginPath(); for (let t = 6; t < len; t += 6) { c.moveTo(x0 + t, -Wd / 2 + 4); c.lineTo(x0 + t, Wd / 2 - 4); } c.stroke();
-  c.strokeStyle = '#3a3628'; c.lineWidth = Math.max(1, 1.5 * px); c.strokeRect(x0, -Wd / 2, len, Wd);
+  c.fillStyle = '#4c4232'; c.fillRect(x0, -Wd / 2, len, Wd);
+  c.fillStyle = '#d6c597'; c.fillRect(x0, -Wd / 2 + 2, len, Wd - 4);
   c.restore();
 };
 R.drawSelectionWorld = function (c, px) {
@@ -234,7 +235,7 @@ R.drawSelectionWorld = function (c, px) {
     for (const s of u.weapons) {
       const w = s.w;
       const items = [];
-      if (w.ind) { if (w.k !== 'SMOKE' && w.rg <= 6000) items.push([w.rg, R.ringCol(w), true]); }
+      if (w.ind) { if (w.k !== 'SMOKE') items.push([w.rg, R.ringCol(w), true]); }
       else {
         if (w.rg) items.push([w.rg, R.ringCol(w), false]);
         if (w.rh) items.push([w.rh, R.AA_COL, true]);
@@ -251,10 +252,41 @@ R.drawSelectionWorld = function (c, px) {
       c.beginPath(); c.arc(u.x, u.y, u.def.optics, 0, Math.PI * 2); c.stroke(); c.setLineDash([]);
     }
   }
+  // holding Q: how far every one of our guns and mortars can reach with indirect fire (or just the selected ones'),
+  // with the minimum range too, so you can see what each battery covers
+  if (UI.cursorLos) {
+    const own = G.units.filter(u => u.alive && !u.mountedIn && u.side === G.player && UI.isArty(u));
+    const arty = sel.some(u => UI.isArty(u)) ? sel.filter(u => UI.isArty(u)) : own;
+    for (const u of arty) {
+      if (ringUnits.includes(u)) continue; // already ringed above
+      const seen = new Set();
+      for (const s of u.weapons) {
+        const w = s.w; if (!w.ind || w.k === 'SMOKE' || seen.has(w.rg)) continue; seen.add(w.rg);
+        c.strokeStyle = R.ringCol(w); c.globalAlpha = 0.55; c.lineWidth = 1.5 * px; c.setLineDash([8 * px, 6 * px]);
+        c.beginPath(); c.arc(u.x, u.y, w.rg, 0, Math.PI * 2); c.stroke();
+        if (w.mn) { c.globalAlpha = 0.3; c.beginPath(); c.arc(u.x, u.y, w.mn, 0, Math.PI * 2); c.stroke(); }
+        c.setLineDash([]); c.globalAlpha = 1;
+      }
+    }
+  }
   // order lines (during deployment, every planned order is shown; unselected ones fainter)
   const lineUnits = G.phase === 'deploy' ? G.units.filter(u => u.alive && u.side === G.player && !u.mountedIn && u.orders.length) : sel;
   const selSet = new Set(sel), areas = new Set();
   for (const u of lineUnits) {
+    // aircraft take their orders at once, so draw where they are going instead: their station (and the circle they hold),
+    // a target they were sent after, or home
+    if (u.def.plane && u.pl && !u.orders.length && selSet.has(u) && (u.side === G.player || G.spectate) && G.phase === 'battle') {
+      const p = u.pl, f = A.field(u);
+      const tg = p.forced && p.tg && p.tg.alive ? p.tg : null;
+      const dest = p.rtb && f ? f : tg || p.station;
+      if (dest) {
+        c.lineWidth = 1.5 * px; c.strokeStyle = p.rtb ? '#e6d36a' : tg ? '#ff4a3a' : '#8fef7f'; c.globalAlpha = 0.8;
+        c.beginPath(); c.moveTo(u.x, u.y); c.lineTo(dest.x, dest.y); c.stroke();
+        if (!p.rtb && !tg && p.station) { c.setLineDash([8 * px, 8 * px]); c.globalAlpha = 0.45; c.beginPath(); c.arc(p.station.x, p.station.y, A.orbitR(u), 0, Math.PI * 2); c.stroke(); c.setLineDash([]); }
+        c.globalAlpha = 1;
+      }
+      continue;
+    }
     if (!u.orders.length || (u.side !== G.player && !G.spectate)) continue; // never show the enemy's orders (fire missions included)
     let x = u.x, y = u.y;
     c.lineWidth = 1.5 * px;
@@ -388,7 +420,7 @@ R.drawLosTool = function (c, px) {
 // range-ring colours, shared with the unit panel so each weapon's range text matches its ring
 R.AA_COL = '#5fd0ff';
 R.ringCol = w => w.ind || w.rad ? '#ffaa33' : w.k === 'SA' ? '#a6e07a' : w.ap >= 8 ? '#ff6050' : '#f0e070';
-R.ringKind = w => w.ind ? 'indirect fire (dashed ring; only shown up to 6 km)' : w.rad ? 'HE / area weapon' : w.k === 'SA' ? 'small arms' : w.ap >= 8 ? 'anti-tank' : 'guns / machine guns';
+R.ringKind = w => w.ind ? 'indirect fire (dashed ring; hold Q to see every battery\'s reach)' : w.rad ? 'HE / area weapon' : w.k === 'SA' ? 'small arms' : w.ap >= 8 ? 'anti-tank' : 'guns / machine guns';
 R.drawLocated = function (c) {
   const list = G.located && G.located[G.player];
   if (!list || !list.length) return;
@@ -422,11 +454,21 @@ R.drawUnits = function (c) {
   const selSet = new Set(UI.sel);
   const list = G.units.filter(u => u.alive && !u.mountedIn);
   list.sort((a, b) => (a.isHeli ? 1 : 0) - (b.isHeli ? 1 : 0));
+  // with one of our planes selected: the air defence we know of, and how far it reaches
+  if (UI.sel.some(u => u.alive && u.def.plane)) {
+    c.save(); c.strokeStyle = 'rgba(255,90,70,0.55)'; c.fillStyle = 'rgba(255,90,70,0.08)'; c.lineWidth = 1.5; c.setLineDash([6, 5]);
+    // radius in screen pixels from the map's own scale; all rings filled as one shape, so overlaps don't darken
+    const rings = A.threats(G.player).map(t => { const [sx, sy] = R.w2s(t.x, t.y); return [sx, sy, R.w2s(t.x + t.r, t.y)[0] - sx]; });
+    c.beginPath(); for (const [sx, sy, r] of rings) { c.moveTo(sx + r, sy); c.arc(sx, sy, r, 0, Math.PI * 2); } c.fill();
+    for (const [sx, sy, r] of rings) { c.beginPath(); c.arc(sx, sy, r, 0, Math.PI * 2); c.stroke(); }
+    c.restore();
+  }
   // ghosts (last known positions)
   for (const u of G.units) {
     if (!u.alive || u.mountedIn || u.side === G.player || u.visible[G.player]) continue;
-    const ls = u.lastSeen[G.player];
-    if (!ls || G.time - ls.t > 90) continue;
+    // air defence that was dug in when it was seen stays marked for good
+    const kn = u.known && u.known[G.player], ls = kn || u.lastSeen[G.player];
+    if (!ls || (!kn && G.time - ls.t > 90)) continue;
     const [sx, sy] = R.w2s(ls.x, ls.y);
     R.drawUnit(c, u, sx, sy, s, false, true);
   }
@@ -494,7 +536,7 @@ R.drawGroups = function (c, groups) {
     c.lineWidth = 3; c.strokeStyle = 'rgba(0,0,0,0.75)'; c.strokeText(t, tx, ty);
     c.fillStyle = '#bfe0ff'; c.fillText(t, tx, ty);
     if (G.cam.z > 0.3) {
-      const label = g.same ? g.lead.def.name : `${m.length} units`;
+      const label = g.same ? G.uname(g.lead) : `${m.length} units`;
       c.font = '10px Segoe UI, sans-serif'; c.textAlign = 'center'; c.textBaseline = 'top';
       c.strokeText(label, sx, sy + h / 2 + 5); c.fillStyle = '#f2f2e6'; c.fillText(label, sx, sy + h / 2 + 5);
     }
@@ -565,7 +607,7 @@ R.drawUnit = function (c, u, sx, sy, s, sel, ghost, preview, noLabel) {
   if (G.cam.z > 0.55 && !noLabel) {
     c.font = '10px Segoe UI, sans-serif'; c.textAlign = 'center'; c.textBaseline = 'top';
     c.lineWidth = 3; c.strokeStyle = 'rgba(0,0,0,0.65)';
-    const label = def.name + (u.passenger ? ' + ' + u.passenger.def.name : '');
+    const label = G.uname(u) + (u.passenger ? ' + ' + u.passenger.def.name : '');
     c.strokeText(label, sx, y0 + h + 5); c.fillStyle = '#f2f2e6'; c.fillText(label, sx, y0 + h + 5);
   }
   c.globalAlpha = oldA;
@@ -588,6 +630,7 @@ R.symbol = function (c, def, cx, cy, w, h) {
     case 'ART': c.stroke(); c.beginPath(); c.arc(cx, cy, h * 0.17, 0, Math.PI * 2); c.fill();
       if (def.weapons.some(wp => wp[0] === 'M26' || wp[0] === 'GRAD')) { c.beginPath(); c.arc(cx - w * 0.22, cy, h * 0.11, 0, Math.PI * 2); c.arc(cx + w * 0.22, cy, h * 0.11, 0, Math.PI * 2); c.fill(); }
       c.beginPath(); break;
+    case 'AIR': c.moveTo(cx, cy); c.ellipse(cx - w * 0.17, cy, w * 0.17, h * 0.2, 0, 0, Math.PI * 2); c.moveTo(cx + w * 0.34, cy); c.ellipse(cx + w * 0.17, cy, w * 0.17, h * 0.2, 0, 0, Math.PI * 2); break;
     case 'HEL': c.moveTo(l, t); c.lineTo(cx, cy); c.lineTo(l, b); c.closePath(); c.moveTo(r, t); c.lineTo(cx, cy); c.lineTo(r, b); c.closePath(); c.fill(); break;
     case 'NAV': // a hull and a short mast
       c.moveTo(l + 1, cy + h * 0.02); c.lineTo(r - 1, cy + h * 0.02); c.lineTo(r - w * 0.14, b - 1); c.lineTo(l + w * 0.14, b - 1); c.closePath();
@@ -595,7 +638,7 @@ R.symbol = function (c, def, cx, cy, w, h) {
     case 'LOG':
       c.stroke(); c.beginPath();
       c.font = `bold ${Math.round(h * 0.55)}px Segoe UI, sans-serif`; c.textAlign = 'center'; c.textBaseline = 'middle';
-      c.fillText(def.depot ? 'DEP' : def.cmd ? 'HQ' : 'SUP', cx, cy + 1);
+      c.fillText(def.depot ? 'DEP' : def.airfield ? 'AF' : def.cmd ? 'HQ' : 'SUP', cx, cy + 1);
       break;
   }
   c.stroke();

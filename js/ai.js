@@ -4,7 +4,7 @@ const AI = { side: 'R', t: 0, buyT: 20 };
 // the AI may play either side: x positions are written for the right-hand (REDFOR) side and mirrored for BLUFOR
 AI.mx = x => AI.side === 'R' ? x : T.WX - x;
 AI.base = () => ({ x: AI.mx(T.WX - 250), y: T.WY / 2 });
-AI.filterFor = p => p === 'cmd' ? d => d.cmd : p === 'depot' ? d => d.depotKit : p === 'supply' ? d => d.supply > 0 && !d.depotKit : p === 'radar' ? d => d.radar : d => d.cat === p && !d.radar && !d.bridge; // the AI doesn't use bridge layers
+AI.filterFor = p => p === 'cmd' ? d => d.cmd : p === 'depot' ? d => d.depotKit : p === 'supply' ? d => d.supply > 0 && !d.depotKit && !d.supBoat : p === 'navsup' ? d => d.supBoat : p === 'radar' ? d => d.radar : p === 'bridge' ? d => d.bridge /* planes only: the airfield is bought on its own */: d => d.cat === p && !d.airfield && !d.radar && !d.bridge && !d.supBoat; // the AI doesn't use bridge layers
 AI.pick = function (filter, anyCost) {
   const pts = anyCost ? Infinity : G.sides[AI.side].pts;
   const c = G.rosterDefs(AI.side).filter(d => filter(d) && G.avail(AI.side, d.key) > 0 && G.totalCost(d) <= pts);
@@ -24,6 +24,7 @@ AI.cells = function (boat) {
 };
 // a random usable spot, leaning towards (x, y): the closest of a dozen random picks. null if the zone has nowhere usable
 AI.spot = function (x, y, def) {
+  if (def && def.warship) { const w = A.rearWater(AI.side, T.WX / 2, T.WY / 2); return w && { x: w.x + (Math.random() - 0.5) * 200, y: w.y + (Math.random() - 0.5) * 200 }; }
   const c = AI.cells(def && def.type === 'boat'), n = c.length / 2;
   if (!n) return null;
   let bx = 0, by = 0, bd = Infinity;
@@ -35,6 +36,7 @@ AI.spot = function (x, y, def) {
 };
 AI.deploy = function () {
   AI.cmdBuyT = -1e9; AI.radarBuyT = -1e9;
+  AI.placeField();
   const plan = ['depot', 'cmd', 'cmd', 'cmd', 'TNK', 'INF', 'INF', 'TNK', 'REC', 'AA', 'ART', 'INF', 'SUP', 'TNK', 'REC', 'INF', 'HEL', 'AA', 'supply', 'ART', 'SUP', 'TNK', 'INF', 'INF'];
   let i = 0;
   for (const p of plan) {
@@ -94,23 +96,29 @@ AI.update = function (dt) {
   if (!targets.length) targets = T.zones.filter(z => !z.wet);
   if (!targets.length) targets = T.zones.slice();
   const primary = targets.slice(0, 2);
-  const combat = mine.filter(u => !u.def.cmd && !u.def.supply && u.def.cat !== 'ART' && u.def.cat !== 'HEL' && u.def.type !== 'boat');
+  const combat = mine.filter(u => !u.def.cmd && !u.def.supply && u.def.cat !== 'ART' && u.def.cat !== 'HEL' && u.def.cat !== 'AIR' && !u.def.airfield && u.def.type !== 'boat');
   let cmdIdx = 0;
   for (const u of mine) {
     if (u.routed || u.def.static) continue;
     u.ai = u.ai || { zone: null, off: { x: (Math.random() - 0.5) * 360, y: (Math.random() - 0.5) * 360 }, t: 0 };
     const cat = u.def.cat;
     if (cat === 'ART') { AI.arty(u, foes); continue; }
+    if (u.def.plane) { AI.plane(u, foes, primary, base); continue; }
+    if (u.def.balloon) { AI.balloon(u, primary, base); continue; }
     if (cat === 'HEL' || u.isHeli) { AI.heli(u, foes, primary, base); continue; }
+    if (u.def.type === 'boat' && u.def.supply) continue; // supply boats run themselves (L.planBoatRun)
+    if (u.def.warship) { AI.warship(u, foes); continue; }
     if (u.def.type === 'boat') { AI.boat(u, foes, base); continue; }
-    if (u.def.cmd) { AI.cmd(u, primary[cmdIdx++ % primary.length], combat, base); continue; }
+    if (u.def.bridge) { AI.layer(u, primary, base); continue; }
+    if (u.def.cmd) { AI.cmd(u, AI.cmdZone(u, primary, targets, cmdIdx++), combat, base); continue; }
     if (u.def.depotKit) { if (!u.orders.length) L.establish([u]); continue; }
     if (u.def.supply) { if (!(u.autoLog && L.depots(side).length)) AI.supply(u, combat, base); continue; }
     // combat units: keep 1/3 as garrison on captured zones
     const z = u.ai.zone;
     if (!z || (!primary.includes(z) && !(z.owner === side && u.id % 3 === 0))) u.ai.zone = primary[u.id % primary.length];
     const zone = u.ai.zone;
-    let dest = { x: zone.x + u.ai.off.x * 0.6, y: zone.y + u.ai.off.y * 0.6 };
+    const om = G.cmdOut[side] && u.isInf ? 0.2 : 0.6; // capturing infantry stand inside the zone
+    let dest = { x: zone.x + u.ai.off.x * om, y: zone.y + u.ai.off.y * om };
     if (cat === 'AA') dest = AI.toward(zone, base, 350);
     if (cat === 'TRN' && !u.passenger) dest = AI.toward({ x: zone.x + u.ai.off.x * 0.4, y: zone.y + u.ai.off.y * 0.4 }, base, 250);
     if (cat === 'SUP') dest = AI.toward(dest, base, 200);
@@ -153,9 +161,91 @@ AI.cmd = function (u, zone, combat, base) {
     G.order([u], { t: 'move', x: dest.x, y: dest.y, mode: 'fast' }, false);
   }
 };
+// ---- rivers between a unit and its objective. Regions are the pathfinder's connected areas for the unit's way of moving
+AI.cellComp = function (def, x, y) {
+  const FK = def.move + (def.amph && def.move !== 'foot' ? '_a' : ''), CP = Path.comps && Path.comps[FK], F = Path.factors[FK];
+  if (!CP || x < 0 || y < 0 || x >= T.WX || y >= T.WY) return -1;
+  const k = Math.floor(y / Path.NC) * Path.NGX + Math.floor(x / Path.NC);
+  return F[k] > 0 ? CP[k] : -1;
+};
+AI.compOf = function (def, x, y) {
+  const c = AI.cellComp(def, x, y); if (c >= 0) return c;
+  const FK = def.move + (def.amph && def.move !== 'foot' ? '_a' : ''), F = Path.factors[FK];
+  if (!F) return -2;
+  const k = Path.nearestPassable(F, U.clamp(Math.floor(y / Path.NC), 0, Path.NGY - 1) * Path.NGX + U.clamp(Math.floor(x / Path.NC), 0, Path.NGX - 1));
+  return k >= 0 ? Path.comps[FK][k] : -1;
+};
+AI.canReach = (u, z) => u.def.move === 'air' || AI.compOf(u.def, u.x, u.y) === AI.compOf(u.def, z.x, z.y);
+// a command unit's objective: its turn in the rotation if it can drive there; otherwise ask for a bridge and, meanwhile,
+// take the nearest objective it can reach (a truck-borne HQ cut off by a river would otherwise wait at the bank forever)
+AI.cmdZone = function (u, primary, targets, i) {
+  const pref = primary[i % primary.length];
+  if (!pref || AI.canReach(u, pref)) return pref;
+  AI.wantBridge(u, pref);
+  const alt = primary.concat(targets).filter(z => !z.wet && AI.canReach(u, z)).sort((a, b) => U.dist(a.x, a.y, u.x, u.y) - U.dist(b.x, b.y, u.x, u.y))[0];
+  return alt || pref;
+};
+// where to bridge: follow a route on foot (which can wade) to the objective, find where it first leaves ground the unit
+// can drive, and look nearby for a snapped bridge spot with dry, drivable ground at both ends, one on our side
+AI.bridgeSpot = function (u, z) {
+  const foot = { x: u.x, y: u.y, def: { move: 'foot', speed: 5, swim: 120 }, side: AI.side };
+  const p = Path.find(foot, z.x, z.y, false);
+  if (!p) return null;
+  const my = AI.compOf(u.def, u.x, u.y), goal = AI.compOf(u.def, z.x, z.y);
+  let cx = null, cy = null, prev = { x: u.x, y: u.y };
+  for (const q of p) {
+    const n = Math.max(1, Math.ceil(U.dist(prev.x, prev.y, q.x, q.y) / 10));
+    for (let s = 1; s <= n && cx == null; s++) { const x = U.lerp(prev.x, q.x, s / n), y = U.lerp(prev.y, q.y, s / n); if (T.wetAt(x, y)) { cx = x; cy = y; } }
+    if (cx != null) break;
+    prev = q;
+  }
+  if (cx == null) return null;
+  const L = T.BRIDGE_L / 2 + 12;
+  let best = null, bs = Infinity;
+  for (let dy = -320; dy <= 320; dy += 20) for (let dx = -320; dx <= 320; dx += 20) {
+    if (!T.wetAt(cx + dx, cy + dy)) continue;
+    for (const a of [0, Math.PI / 2]) {
+      const b = G.bridgeSnap(cx + dx, cy + dy, a), ex = Math.cos(a) * L, ey = Math.sin(a) * L;
+      const ca = AI.cellComp(u.def, b.x - ex, b.y - ey), cb = AI.cellComp(u.def, b.x + ex, b.y + ey);
+      if (ca < 0 || cb < 0 || ca === cb || (ca !== my && cb !== my)) continue;
+      const far = ca === my ? cb : ca, sc = U.dist(b.x, b.y, cx, cy) - (far === goal ? 1000 : 0);
+      if (sc < bs) { bs = sc; best = { x: b.x, y: b.y, ang: ca === my ? a : a + Math.PI }; }
+    }
+  }
+  return best;
+};
+AI.wantBridge = function (u, z) {
+  AI.needBridgeT = G.time;
+  const job = AI.bridgeJob;
+  if (job && job.layer.alive && job.layer.orders[0] && job.layer.orders[0].t === 'bridge') return;
+  if ((AI.bridgeTryT || -1e9) > G.time) return;
+  AI.bridgeTryT = G.time + 20;
+  const layers = G.units.filter(l => l.alive && l.side === AI.side && l.def.bridge && l.bridges > 0 && !l.mountedIn);
+  if (!layers.length) return;
+  const spot = AI.bridgeSpot(u, z);
+  if (!spot) { AI.bridgeTryT = G.time + 90; return; } // too wide everywhere near the crossing: try again later
+  const l = layers.sort((a, b) => U.dist(a.x, a.y, spot.x, spot.y) - U.dist(b.x, b.y, spot.x, spot.y))[0];
+  G.order([l], { t: 'bridge', x: spot.x, y: spot.y, ang: spot.ang }, false);
+  AI.bridgeJob = { layer: l, spot };
+};
+// bridge layers wait a little behind the front until a bridge is needed
+AI.layer = function (u, primary, base) {
+  if (u.orders[0] && u.orders[0].t === 'bridge') return;
+  const z = primary[0]; if (!z) return;
+  const dest = AI.toward(z, base, 1300);
+  if (!u.orders.length && U.dist(u.x, u.y, dest.x, dest.y) > 300) G.order([u], { t: 'move', x: dest.x, y: dest.y, mode: 'normal' }, false);
+};
 // boats: take zones out on the water; otherwise work along the shore nearest the zone being fought over (pathing stops them at the water's edge)
+// warships stand off in the rear water nearest the fighting and shell what can be seen
+AI.warship = function (u, foes) {
+  if (!u.ai.st) { u.ai.st = A.rearWater(AI.side, T.WX / 2, T.WY / 2) || { x: u.x, y: u.y }; }
+  if (U.dist(u.x, u.y, u.ai.st.x, u.ai.st.y) > 300) { if (!u.orders.length) G.order([u], { t: 'move', x: u.ai.st.x, y: u.ai.st.y, mode: 'normal' }, false); return; }
+  AI.arty(u, foes);
+};
 AI.boat = function (u, foes, base) {
-  const wet = T.zones.filter(z => z.wet && z.owner !== AI.side);
+  // zones out on (or at the edge of) water this boat can actually sail to
+  const reach = z => { const k = '_bw' + z.name; if (!u.ai[k] || u.ai[k].t < G.time - 30) { const w = AI.waterNear(u, z.x, z.y, 0); u.ai[k] = { t: G.time, ok: !!w && U.dist(w.x, w.y, z.x, z.y) < z.r * 0.9 }; } return u.ai[k].ok; };
+  const wet = T.zones.filter(z => (z.wet || z.shore) && z.owner !== AI.side && reach(z));
   let tgt;
   if (wet.length) tgt = wet.reduce((a, b) => U.dist(u.x, u.y, a.x, a.y) < U.dist(u.x, u.y, b.x, b.y) ? a : b);
   else {
@@ -169,7 +259,7 @@ AI.boat = function (u, foes, base) {
     u.ai.dest = key; u.ai.t = 0;
     const off = (u.id % 5 - 2) * 40;
     let gx = tgt.x + off, gy = tgt.y - off;
-    if (!tgt.wet) { const w = AI.waterNear(u, tgt.x, tgt.y, off); if (!w) return; gx = w.x; gy = w.y; } // land objective: support it from the nearest open water
+    if (!tgt.wet) { const w = AI.waterNear(u, tgt.x, tgt.y, tgt.shore ? 0 : off); if (!w) return; gx = w.x; gy = w.y; } // land objective: support it from the nearest open water
     G.order([u], { t: 'move', x: gx, y: gy, mode: 'normal' }, false); // keep going, firing on the way: boats that stop to trade shots with the shore just sit there
   }
 };
@@ -232,14 +322,15 @@ AI.heli = function (u, foes, primary, base) {
 };
 // what to buy next: the category furthest below its wanted share, among categories the orbat still has units for
 AI.choose = function (deploying) {
-  const want = { cmd: Math.min(3, Math.max(1, Math.ceil(T.zones.length / 2))), supply: 1, TNK: 5, INF: 6, REC: 2, AA: 2, ART: 2, SUP: 2, HEL: 1, radar: 1, NAV: AI.navWant() };
-  const have = { cmd: 0, supply: 0, TNK: 0, INF: 0, REC: 0, AA: 0, ART: 0, SUP: 0, HEL: 0, radar: 0, NAV: 0 };
+  const want = { cmd: Math.min(3, Math.max(1, Math.ceil(T.zones.length / 2))), supply: 1, TNK: 5, INF: 6, REC: 2, AA: 2, ART: 2, SUP: 2, HEL: 1, AIR: A.fields(AI.side).length ? 4 : 0, bridge: AI.needBridgeT != null && G.time - AI.needBridgeT < 90 ? 1 : 0, radar: 1, NAV: AI.navWant(), navsup: 0 };
+  const have = { cmd: 0, supply: 0, TNK: 0, INF: 0, REC: 0, AA: 0, ART: 0, SUP: 0, HEL: 0, AIR: 0, bridge: 0, radar: 0, NAV: 0, navsup: 0 };
   for (const u of G.units) {
     if (!u.alive || u.side !== AI.side || u.mountedIn && u.def.type !== 'inf') continue;
-    if (u.def.cmd) have.cmd++; else if (u.def.supply && !u.def.towSup) have.supply++; else if (u.def.radar) have.radar++; else if (have[u.def.cat] != null) have[u.def.cat]++;
+    if (u.def.airfield) { /* not a plane */ } else if (u.def.bridge) { if (u.bridges > 0) have.bridge++; } else if (u.def.cmd) have.cmd++; else if (u.def.supBoat) have.navsup++; else if (u.def.supply && !u.def.towSup) have.supply++; else if (u.def.radar) have.radar++; else if (have[u.def.cat] != null) have[u.def.cat]++;
   }
   // command vehicles: about one per two zones (max 3), and at most one every 150 s (75 s if it has none) — they die capturing, and used to be rebought endlessly
   const cmdOK = deploying ? have.cmd < want.cmd : (AI.cmdBuyT || -1e9) + (have.cmd === 0 ? 75 : 150) <= G.time;
+  want.navsup = have.NAV >= 3 ? Math.floor(have.NAV / 3) : 0; // a supply boat once there are three warships, one per three
   const ranked = [];
   for (const k in want) {
     if (k === 'cmd' && !cmdOK) continue;
@@ -281,7 +372,7 @@ AI.reinforce = function (mine) {
 };
 
 // spectator mode: the computer plays both sides. One AI object, so each side's own state is swapped in around its turn
-AI.STATE = ['side', 't', 'buyT', 'cmdBuyT', 'radarBuyT'];
+AI.STATE = ['side', 't', 'buyT', 'cmdBuyT', 'radarBuyT', 'needBridgeT', 'bridgeJob', 'bridgeTryT'];
 AI.both = { B: { side: 'B', t: 0.75, buyT: 20 }, R: { side: 'R', t: 0, buyT: 20 } };
 AI.as = function (side, fn) {
   const st = AI.both[side];
