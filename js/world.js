@@ -405,7 +405,7 @@ WG.pick = function (t, w, h, rnd, rot) {
   return best || { x: 300, y: 300, ok: false };
 };
 WG.valid = (cx, cy, w, h, rot) => WG.inBounds(cx, cy, w, h, rot || 0) && WG.okSea(WG.assess(cx, cy, w, h, rot || 0));
-WG.placeable = (cx, cy, w, h, rot) => WG.inBounds(cx, cy, w, h, rot || 0) && WG.assess(cx, cy, w, h, rot || 0).sea < 0.97; // manual picks: anywhere with some land
+WG.placeable = (cx, cy, w, h, rot) => WG.inBounds(cx, cy, w, h, rot || 0); // manual picks: anywhere, open ocean included
 
 // lake outline: the coarse lake cells, warped so they are not square (battle maps use the same test)
 WG.lakeCell = function (X, Y) {

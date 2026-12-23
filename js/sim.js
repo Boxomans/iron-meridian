@@ -92,6 +92,19 @@ G.withdrawTick = function () {
     if (!u.orders.length) u.orders = [{ t: 'move', x: t.x, y: t.y, mode: 'fast' }]; // keeps going back unless told otherwise
   }
 };
+// smoke: a gun or mortar with no smoke round of its own fires smoke from its ordinary ammunition (any tube can; rocket
+// launchers can't). A unit that has a dedicated smoke weapon uses that one
+G.tubeSmoke = w => w.ind && w.k !== 'SMOKE' && !w.rkt && !/rocket|mlrs|katyusha|nebelwerfer|grad|uragan|smerch|bm-\d/i.test(w.n);
+G.forMission = (u, s, smoke) => !s.w.ind ? false : !smoke ? s.w.k !== 'SMOKE' : s.w.k === 'SMOKE' || (G.tubeSmoke(s.w) && !u.weapons.some(o => o.w.k === 'SMOKE' && o.ammo > 0));
+G._smk = new Map();
+G.smokeOf = w => { let v = G._smk.get(w); if (!v) { v = Object.assign({}, w, { k: 'SMOKE', n: w.n + ' (smoke)', he: 0, ap: 0 }); G._smk.set(w, v); } return v; };
+// a short hop from where u stands to (px,py) that never crosses ground it can't cross (a river bank, the water, a cliff):
+// the stuck-unit nudge used to check only the landing spot, so a tank stuck at a narrow river hopped to the far bank
+G.hopClear = function (u, px, py) {
+  const mv = u.def.move, am = !!u.def.amph, n = Math.ceil(U.dist(u.x, u.y, px, py) / 3);
+  for (let k = 1; k <= n; k++) { const x = u.x + (px - u.x) * k / n, y = u.y + (py - u.y) * k / n; if (!Path.subOK(mv, am, U.clamp((y / T.CELL) | 0, 0, T.NY - 1) * T.NX + U.clamp((x / T.CELL) | 0, 0, T.NX - 1))) return false; }
+  return true;
+};
 G.layBridge = function (x, y, ang, by) {
   const box = T.layBridge(x, y, ang);
   Path.patch(box.x0, box.y0, box.x1, box.y1);
@@ -112,7 +125,7 @@ G.buy = function (key, side, x, y, borrow) {
   const def = DEFS[key], c = G.buyCost(def, borrow);
   if (borrow ? G.avail(side, key) > 0 || G.borrowLeft(side, key) <= 0 : G.avail(side, key) <= 0) return null;
   let field = null;
-  if (def.plane) { field = A.fields(side)[0]; if (!field) return null; x = field.x; y = field.y; }
+  if (def.plane) { field = A.fields(side, def)[0]; if (!field) return null; x = field.x; y = field.y; }
   else if (def.type !== 'heli' && (G.waterAt(x, y) !== (def.type === 'boat') || !G.placeOK(def, x, y))) return null;
   if (G.sides[side].pts < c) return null;
   G.sides[side].pts -= c;
@@ -175,6 +188,7 @@ G.towSupDef = function (d) {
   return DEFS[k];
 };
 G.order = function (units, order, queue) {
+  if (order.x != null && !(isFinite(order.x) && isFinite(order.y))) return; // a bad position (NaN): never send anyone there
   for (const u of units) {
     if (u.routed || u.mountedIn || u.def.static) continue;
     if (!queue) { u.orders = []; u.path = null; u.spCap = 0; }
@@ -519,7 +533,7 @@ class Unit {
     } else if (o.t === 'fire') {
       let any = false, inR = false;
       for (const s of this.weapons) {
-        if (!s.w.ind || s.ammo <= 0 || (s.w.k === 'SMOKE') !== !!o.smoke) continue;
+        if (s.ammo <= 0 || !G.forMission(this, s, !!o.smoke)) continue;
         any = true;
         const d = U.dist(this.x, this.y, o.x, o.y);
         if (d <= s.w.rg && d >= (s.w.mn || 0)) inR = true;
@@ -554,15 +568,19 @@ class Unit {
   goTo(x, y, mode, dt, dynamic) {
     // boats leaving or coming back onto the map: path to the map edge nearest the goal, then sail straight over open water
     // (through a "gate": water just inside the map edge, chosen for the shortest trip)
-    const offBoat = G.ext && this.def.move === 'boat' && (!A.onMap(x, y) || !A.onMap(this.x, this.y));
+    // (ground units too: off the map they drive straight, so they leave and come back on through a gate on their own bank)
+    const offBoat = G.ext && !this.isHeli && !this.def.plane && (!A.onMap(x, y) || !A.onMap(this.x, this.y));
     let sx = x, sy = y;
     // just sailed onto the map: forget the route to the entry point and plan the real one from here
-    if (!offBoat && this._gate) { this._gate = null; this.path = null; }
+    // (not while sailing the first leg, to the gate itself: that call is on-map to on-map, and clearing the gate there made the
+    // boat pick a new gate every step and creep along the map edge, never leaving)
+    if (!offBoat && this._gate && !this._gateLeg) { this._gate = null; this.path = null; }
     if (offBoat) {
       const key = x + ',' + y + (A.onMap(this.x, this.y) ? 'i' : 'o');
+      if (A.onMap(this.x, this.y) && this.def.move !== 'boat') this._offComp = AI.cellComp(this.def, this.x, this.y); // the bank it leaves from
       if (!this._gate || this._gate.key !== key) this._gate = { key, e: A.gate(this, x, y) };
       const e = this._gate.e, dg = e ? U.dist(this.x, this.y, e.x, e.y) : 0;
-      if (A.onMap(this.x, this.y)) { if (e && dg > 20) { this.goTo(e.x, e.y, mode, dt, dynamic); return false; } }
+      if (A.onMap(this.x, this.y)) { if (e && dg > 20) { this._gateLeg = true; try { this.goTo(e.x, e.y, mode, dt, dynamic); } finally { this._gateLeg = false; } return false; } }
       else if (A.onMap(x, y) && e && dg > 20) { sx = e.x; sy = e.y; }
       if (!this.path || this.path.length !== 1 || this.pathGoal.x !== sx || this.pathGoal.y !== sy) {
         this.path = [{ x: sx, y: sy }]; this.pathIdx = 0; this.pathGoal = { x: sx, y: sy }; this.pathMode = mode; this.repathT = 2; this.pathStart = { x: this.x, y: this.y };
@@ -599,7 +617,19 @@ class Unit {
       let ax = this.x + dx / d * 14, ay = this.y + dy / d * 14; deckA = null;
       // the route clips the water beside a bridge (route cells are coarser than the deck): keep to the deck instead of wading
       if (!wetHere && T.wetAt(ax, ay)) {
-        const dk = T.deckToward(this.x, this.y, wp.x, wp.y, 28);
+        // first choice: rejoin the planned leg (checked clear at 10 m detail) a little ahead, by a line that is itself clear,
+        // so a tank nudged onto the edge of a bridge deck drives back to the route instead of shuffling into the bank
+        let dk = null;
+        const a0 = this.pathIdx > 0 ? this.path[this.pathIdx - 1] : this.pathStart, mv = this.def.move, am = !!this.def.amph;
+        const clear = (px, py) => { const n = Math.ceil(U.dist(this.x, this.y, px, py) / 3); for (let k = 1; k <= n; k++) { const x = this.x + (px - this.x) * k / n, y = this.y + (py - this.y) * k / n; if (!Path.subOK(mv, am, U.clamp((y / T.CELL) | 0, 0, T.NY - 1) * T.NX + U.clamp((x / T.CELL) | 0, 0, T.NX - 1))) return false; } return true; };
+        if (a0) {
+          const sx = wp.x - a0.x, sy = wp.y - a0.y, L = Math.hypot(sx, sy);
+          if (L > 1) {
+            const t0 = U.clamp(((this.x - a0.x) * sx + (this.y - a0.y) * sy) / (L * L), 0, 1);
+            for (const look of [40, 28, 18, 10, 4]) { const t = Math.min(1, t0 + look / L), px = a0.x + sx * t, py = a0.y + sy * t; if (U.dist(this.x, this.y, px, py) > 2 && clear(px, py)) { dk = { x: px, y: py }; break; } }
+          }
+        }
+        if (!dk) dk = T.deckToward(this.x, this.y, wp.x, wp.y, 28);
         if (dk) {
           const a = Math.atan2(dk.y - this.y, dk.x - this.x); deckA = a;
           if (this.isInf) this.heading = a; else { const tr = this.def.turn * dt * 1.5; this.heading += U.clamp(U.angDiff(this.heading, a), -tr, tr); align = Math.cos(U.angDiff(this.heading, a)); }
@@ -633,7 +663,7 @@ class Unit {
             let best = null, bd = Infinity;
             for (let r = 4; r <= 24 && !best; r += 4) for (let k = 0; k < 16; k++) {
               const px = this.x + Math.cos(k / 16 * 6.283) * r, py = this.y + Math.sin(k / 16 * 6.283) * r;
-              if (!G.canStand(this, px, py) || !Path.straightOK(Path.factors[this.def.move + (this.def.amph && this.def.move !== 'foot' ? '_a' : '')] || Path.factors.foot, 1, { x: px, y: py }, wp, 0, this.def.move, !!this.def.amph)) continue;
+              if (!G.canStand(this, px, py) || !G.hopClear(this, px, py) || !Path.straightOK(Path.factors[this.def.move + (this.def.amph && this.def.move !== 'foot' ? '_a' : '')] || Path.factors.foot, 1, { x: px, y: py }, wp, 0, this.def.move, !!this.def.amph)) continue;
               const dd = U.dist(px, py, wp.x, wp.y); if (dd < bd) { bd = dd; best = { x: px, y: py }; }
             }
             if (best) { this.x = best.x; this.y = best.y; }
@@ -746,7 +776,7 @@ class Unit {
       if (s.ammo <= 0) { s.target = null; continue; }
       if (w.ind) {
         const fm = this.fireMission;
-        if (!fm || (w.k === 'SMOKE') !== !!fm.smoke || moving || s.cool > 0) continue;
+        if (!fm || !G.forMission(this, s, !!fm.smoke) || moving || s.cool > 0) continue;
         // a mission on a unit: while it is seen, aim where it will be when the rounds land (its course and speed over
         // the shells' flight time, judged with some error by the observer); out of sight, the last aim point stands
         let ax = fm.x, ay = fm.y;
@@ -760,7 +790,7 @@ class Unit {
         }
         const d = U.dist(this.x, this.y, ax, ay);
         if (d > w.rg || d < (w.mn || 0)) continue;
-        G.fireShell(this, s, ax, ay, d);
+        G.fireShell(this, fm.smoke && w.k !== 'SMOKE' ? Object.assign(Object.create(s), { w: G.smokeOf(w) }) : s, ax, ay, d);
         s.ammo--; s.salvo++; this.firedT = 4;
         if (s.salvo >= (w.sal || 1)) { s.salvo = 0; s.heat = (s.heat || 0) + 1; s.cool = w.burst && s.heat > w.burst ? w.rs : w.rt; fm.done = (fm.done || 0) + 1; }
         else s.cool = w.si || 0.3;
@@ -990,19 +1020,21 @@ G.radarDetect = function (sh) {
   const foe = sh.side === 'B' ? 'R' : 'B';
   let radar = null, rd = Infinity;
   for (const r of G.units) {
-    if (!r.alive || r.side !== foe || !r.def.radar || r.mountedIn || r.speedNow > 0.5) continue;
+    if (!r.alive || r.side !== foe || !r.def.radar || r.mountedIn || r.emcon || r.speedNow > 0.5) continue;
     const d = U.dist(r.x, r.y, sh.x, sh.y);
     if (d <= r.def.radar && d < rd) { rd = d; radar = r; }
   }
-  if (!radar) return;
+  // no radar: a gun someone can see firing is located all the same (spotted directly, so the fix is tight from the start)
+  const seen = !radar && sh.visible && sh.visible[foe];
+  if (!radar && !seen) return;
   const list = G.located[foe];
   let e = list.find(e => e.u === sh);
   if (!e) {
     e = { u: sh, n: 0, fired: new Map() }; list.push(e);
-    if (foe === G.player) G.msg(`Radar: enemy artillery located ${(rd / 1000).toFixed(1)} km out`, foe);
+    if (foe === G.player) G.msg(radar ? `Radar: enemy artillery located ${(rd / 1000).toFixed(1)} km out` : 'Enemy artillery spotted firing', foe);
   }
   e.n++; e.t = G.time;
-  e.err = (20 + rd * 0.006) / Math.sqrt(e.n); // ~110 m at 15 km on the first shot, tightening with each one
+  e.err = radar ? (20 + rd * 0.006) / Math.sqrt(e.n) : 15; // radar: ~110 m at 15 km on the first shot, tightening with each one
   e.x = sh.x + U.gauss(Math.random) * e.err; e.y = sh.y + U.gauss(Math.random) * e.err;
 };
 G.kill = function (u, bySide) {
@@ -1098,6 +1130,8 @@ G.updateVisibility = function (dt) {
         const dx = r.x - e.x, dy = r.y - e.y;
         if (dx * dx + dy * dy + (e.alt || 0) ** 2 <= r.def.airRadar * r.def.airRadar && LOS.between(r, e)) { seen = true; break; }
       }
+      // ship and coastal search radars: aircraft and boats out to their range
+      if (!seen && G.radarSees && G.radarSees(S, e)) seen = true;
       if (seen) { e.grace[S] = 0.6; e.lastSeen[S] = { x: e.x, y: e.y, t: G.time }; e.visible[S] = true; if (A.fixedAA(e)) (e.known = e.known || {})[S] = { x: e.x, y: e.y }; }
       else { e.grace[S] -= dt; e.visible[S] = e.grace[S] > 0; }
     }
@@ -1139,6 +1173,16 @@ G.economy = function () {
   }
 };
 G.HELI_RELOAD = 75;
+// supply used per round reloaded, by what the round is: small-arms ammunition is cheap; tank and autocannon rounds by
+// their weight (penetration and explosive); missiles a fixed amount; artillery shells by their size
+G.roundCost = function (w) {
+  if (w.ms) return 6;
+  if (w.ind) return 2 + (w.he || 0) * 1.5;
+  if (w.k === 'SA') return 0.08;
+  if ((w.am || 0) >= 150) return 0.12; // machine guns and other belt-fed weapons: bullets, not shells
+  if (w.k === 'AA') return 0.5 + (w.he || 0) * 0.5;
+  return 0.4 + (w.ap || 0) * 0.2 + (w.he || 0) * 1.2;
+};
 G.supplyTick = function () {
   for (const su of G.units) {
     if (!su.alive || su.mountedIn || su.supply <= 0) continue;
@@ -1150,7 +1194,7 @@ G.supplyTick = function () {
       for (const ws of u.weapons) {
         const miss = ws.max - ws.ammo;
         if (miss <= 0) continue;
-        const per = ws.w.ind ? 3 : ws.w.ms ? 2 : 0.15;
+        const per = G.roundCost(ws.w);
         let n = Math.min(miss, Math.floor(budget / per));
         // helicopters and artillery reload at a fixed pace, however much supply is at hand
         const rate = u.isHeli ? ws.max / G.HELI_RELOAD : ws.w.rl ? 1 / ws.w.rl : 0;
@@ -1158,7 +1202,7 @@ G.supplyTick = function () {
         if (n > 0) { ws.ammo += n; budget -= n * per; spent += n * per; }
       }
       if (!u.isInf && u.hp < u.def.hp && budget >= 3) { u.hp = Math.min(u.def.hp, u.hp + 0.1); budget -= 3; spent += 3; }
-      if (u.passenger) for (const ws of u.passenger.weapons) { const m = ws.max - ws.ammo; if (m > 0 && budget > 1) { const n = Math.min(m, Math.floor(budget / 0.5)); ws.ammo += n; budget -= n * 0.5; spent += n * 0.5; } }
+      if (u.passenger) for (const ws of u.passenger.weapons) { const m = ws.max - ws.ammo, pc = G.roundCost(ws.w); if (m > 0 && budget > pc) { const n = Math.min(m, Math.floor(budget / pc)); ws.ammo += n; budget -= n * pc; spent += n * pc; } }
       if (budget <= 0.5) break;
     }
     su.supply = Math.max(0, su.supply - spent);
@@ -1215,7 +1259,7 @@ G.step = function (dt) {
       p.t += dt;
       if (p.t >= p.tof) {
         p.dead = true;
-        if (p.w.k === 'SMOKE') G.smokes.push({ x: p.x, y: p.y, r: 10, max: 60, t: 0, life: 50 });
+        if (p.w.k === 'SMOKE') G.smokes.push({ x: p.x, y: p.y, r: 10, max: 70, t: 0, life: 150 }); // a screen lasts about two and a half minutes
         else if (p.w.sub) { // cluster rocket: its bomblets burst all over a wide patch
           G.shooter = p.by;
           for (let k = 0; k < p.w.sub; k++) {
@@ -1246,6 +1290,7 @@ G.step = function (dt) {
   }
   AI.run(dt);
 };
+G.OCC_N = 5; G.OCC_T = 600;
 G.mode = 'score'; G.WIPE = 60; G.HOLD = 180; G.holdSide = null; G.holdT = 0;
 // runs once per second
 G.checkEnd = function () {
@@ -1260,6 +1305,20 @@ G.checkEnd = function () {
       if (alive(s)) { G.wipeT[s] = 0; continue; }
       if (G.wipeT[s] === 0) G.msg(`${s === 'B' ? 'BLUFOR' : 'REDFOR'} has nothing left on the field — ${G.WIPE} s to bring on reinforcements`, s);
       G.wipeT[s]++;
+    }
+    // or a complete victory short of wiping them out: ALL of holding every zone, every enemy depot on the map destroyed, and 5 or
+    // more of our units inside the enemy's deployment zone for 10 minutes running
+    G.occT = G.occT || { B: 0, R: 0 };
+    for (const s of ['B', 'R']) {
+      const e = s === 'B' ? 'R' : 'B', z = G.deployZone(e);
+      const inZone = G.units.filter(u => u.alive && !u.mountedIn && u.side === s && !u.def.static && !u.isHeli && u.x >= z.x0 && u.x <= z.x1 && u.y >= z.y0 && u.y <= z.y1).length;
+      const zones = T.zones.length > 0 && T.zones.every(q => q.owner === s && !q.contested), depots = !L.depots(e).some(d => !G.ext || A.onMap(d.x, d.y)); // depots on the map (rear depots off it are out of reach of ground troops)
+      G.occ = G.occ || {}; G.occ[s] = { inZone, zones, depots };
+      if (inZone >= G.OCC_N && zones && depots) {
+        if (G.occT[s] === 0) G.msg(`${s === 'B' ? 'BLUFOR' : 'REDFOR'} holds every zone, has destroyed every depot and has ${G.OCC_N}+ units in the enemy deployment zone: ${G.OCC_T / 60} minutes to victory`, s);
+        G.occT[s]++;
+        if (G.occT[s] >= G.OCC_T) { end(s); return; }
+      } else G.occT[s] = 0;
     }
     const dead = ['B', 'R'].filter(s => G.wipeT[s] >= G.WIPE);
     if (dead.length) { end(dead.length === 2 ? 'draw' : dead[0] === 'B' ? 'R' : 'B'); return; }

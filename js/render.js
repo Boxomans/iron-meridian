@@ -35,6 +35,7 @@ R.draw = function () {
   c.drawImage(T.canvas, 0, 0, T.WX, T.WY);
   if (UI.heightMode) R.drawHeights(c);
   A.drawEdge(c, px);
+  if (A.deckSync) A.deckSync();
   A.drawFields(c);
   // laid bridges (and spans being launched)
   for (const b of G.bridges) if (!b.baked) R.drawBridge(c, b.x, b.y, b.ang, 1, px);
@@ -198,12 +199,37 @@ R.draw = function () {
     c.fillStyle = 'rgba(10,12,9,0.82)'; c.fillRect(x - 6, y - 12, 250, lines.length * 15 + 8);
     lines.forEach((l, k) => { c.fillStyle = k === 0 ? (i.clear ? '#9ef08a' : '#ff8a7a') : '#d9dccf'; c.fillText(l, x, y + k * 15); });
   }
+  // ruler (right-drag with nothing selected): the line, its length and its bearing
+  if (UI.ruler) {
+    const [ax, ay] = R.w2s(UI.ruler.wx, UI.ruler.wy), bx = UI.mouse.x, by = UI.mouse.y;
+    const [wx, wy] = R.s2w(bx, by), mt = Math.hypot(wx - UI.ruler.wx, wy - UI.ruler.wy);
+    c.save(); c.lineWidth = 3.5; c.strokeStyle = 'rgba(0,0,0,0.55)'; c.beginPath(); c.moveTo(ax, ay); c.lineTo(bx, by); c.stroke();
+    c.lineWidth = 1.6; c.strokeStyle = '#f2e6a0'; c.stroke();
+    for (const [x, y] of [[ax, ay], [bx, by]]) { c.beginPath(); c.arc(x, y, 3.5, 0, Math.PI * 2); c.fillStyle = '#f2e6a0'; c.fill(); c.strokeStyle = '#000'; c.lineWidth = 1; c.stroke(); }
+    if (mt * G.cam.z > 10) {
+      const brg = Math.round((Math.atan2(wx - UI.ruler.wx, -(wy - UI.ruler.wy)) * 180 / Math.PI + 360) % 360);
+      const t = (mt >= 1000 ? (mt / 1000).toFixed(mt >= 10000 ? 1 : 2) + ' km' : Math.round(mt) + ' m') + '  ·  ' + String(brg).padStart(3, '0') + '°';
+      c.font = '600 12px system-ui, sans-serif'; c.textAlign = 'left'; c.textBaseline = 'middle'; c.lineWidth = 3; c.strokeStyle = 'rgba(0,0,0,0.8)'; c.fillStyle = '#fff4c0';
+      c.strokeText(t, bx + 12, by - 12); c.fillText(t, bx + 12, by - 12);
+    }
+    c.restore(); c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+  }
   // selection box
   if (UI.mouse.drag) {
     const m = UI.mouse;
     c.strokeStyle = '#d8f0c0'; c.lineWidth = 1; c.fillStyle = 'rgba(200,240,180,0.08)';
     c.fillRect(Math.min(m.bx, m.x), Math.min(m.by, m.y), Math.abs(m.x - m.bx), Math.abs(m.y - m.by));
     c.strokeRect(Math.min(m.bx, m.x) + 0.5, Math.min(m.by, m.y) + 0.5, Math.abs(m.x - m.bx), Math.abs(m.y - m.by));
+    // the box's real size along its sides: width above the top edge, height beside the right edge (a measuring tool)
+    const x0 = Math.min(m.bx, m.x), x1 = Math.max(m.bx, m.x), y0 = Math.min(m.by, m.y), y1 = Math.max(m.by, m.y);
+    const fmt = px => { const mt = px / G.cam.z; return mt >= 1000 ? (mt / 1000).toFixed(mt >= 10000 ? 1 : 2) + ' km' : Math.round(mt) + ' m'; };
+    if (x1 - x0 > 24 || y1 - y0 > 24) {
+      c.font = '600 11px system-ui, sans-serif'; c.lineWidth = 3; c.strokeStyle = 'rgba(0,0,0,0.75)'; c.fillStyle = '#e8f8d8';
+      const lab = (t, x, y, al, bl) => { c.textAlign = al; c.textBaseline = bl; c.strokeText(t, x, y); c.fillText(t, x, y); };
+      lab(fmt(x1 - x0), (x0 + x1) / 2, y0 - 4, 'center', 'bottom');
+      lab(fmt(y1 - y0), x1 + 5, (y0 + y1) / 2, 'left', 'middle');
+      c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+    }
   }
   // bridge ghost: from the vehicle out through the cursor
   if (UI.mode === 'bridge') {
@@ -329,8 +355,11 @@ R.drawRadarRings = function (c, u, px, label) {
 };
 R.drawSelectionWorld = function (c, px) {
   const sel = UI.liveSel();
-  // weapon range rings (only for small selections)
-  const ringUnits = sel.length <= 3 ? sel : [];
+  // weapon range rings: every unit of a small selection; in a bigger one, one set for each bunch of the same type (units of
+  // a type within 300 m of one already ringed share its rings), up to 12 sets, so a flight or a group still shows its reach
+  const ringUnits = [];
+  if (sel.length <= 3) ringUnits.push(...sel);
+  else for (const u of sel) { if (ringUnits.length >= 12) break; if (!ringUnits.some(r => r.def === u.def && U.dist(r.x, r.y, u.x, u.y) < 300)) ringUnits.push(u); }
   if (UI.inspect && UI.inspect.alive && !ringUnits.length) ringUnits.push(UI.inspect);
   for (const u of ringUnits) {
     // a battery radar: how far it sees aircraft, and the circle its launchers must stand in

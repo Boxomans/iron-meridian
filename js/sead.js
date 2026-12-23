@@ -7,15 +7,10 @@
 // Ranges are scaled like the SAMs: the Shrike (9 km) is outranged by the SA-2 (16 km), as it was over Vietnam; the
 // Standard ARM (16 km) matches it.
 Object.assign(W, {
-  SHRIKE: { n: 'AGM-45 Shrike (anti-radiation)', k: 'HE', rg: 9000, ap: 2, he: 5, rad: 20, sup: 50, acc: 0.45, mov: 1, rt: 6, am: 2, ms: 650, arm: true },
-  STDARM: { n: 'AGM-78 Standard ARM (anti-radiation)', k: 'HE', rg: 16000, ap: 2, he: 7, rad: 24, sup: 60, acc: 0.62, mov: 1, rt: 8, am: 2, ms: 800, arm: true },
+  SHRIKE: { n: 'AGM-45 Shrike', k: 'HE', rg: 9000, ap: 2, he: 5, rad: 20, sup: 50, acc: 0.45, mov: 1, rt: 6, am: 2, ms: 650, arm: true },
+  STDARM: { n: 'AGM-78 Standard ARM', k: 'HE', rg: 16000, ap: 2, he: 7, rad: 24, sup: 60, acc: 0.62, mov: 1, rt: 8, am: 2, ms: 800, arm: true },
+  HARM: { n: 'AGM-88 HARM', k: 'HE', rg: 22000, ap: 2, he: 6, rad: 22, sup: 60, acc: 0.75, mov: 1, rt: 6, am: 2, ms: 1100, arm: true },
 });
-// the 1965–66 Wild Weasels, in the US 1950s–60s air wing
-HA2('e_us_f100f', 'F-100F Super Sabre "Wild Weasel I"', 'US', 'ecw', 'AIR', 150, plane('sead', { speed: 1300, hp: 3, crew: 2, turn: 0.38, alt: 900, fuel: 1800, weapons: [['M2_20'], ['SHRIKE']] }));
-HA2('e_us_f105f', 'F-105F Thunderchief "Wild Weasel"', 'US', 'ecw', 'AIR', 175, plane('sead', { speed: 1380, hp: 4, crew: 2, turn: 0.34, alt: 900, fuel: 2100, weapons: [['M2_20'], ['STDARM'], ['SHRIKE'], ['ANM65_E']] }));
-for (const k of ['e_us_f100f', 'e_us_f105f']) { const d = DEFS[k]; d.swim = 0; d.amph = false; }
-if (ORB.AIR_META && ORB.AIR_META['ecw-US']) ORB.AIR_META['ecw-US'][2] += ' From 1965, F-100F and F-105F Wild Weasels hunting SAM radars with Shrike and Standard anti-radiation missiles.';
-
 // an emitter an ARM can home on
 G.emitting = e => e.alive && !e.mountedIn && !!(e.def.airRadar || e.def.radar);
 {

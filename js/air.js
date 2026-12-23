@@ -40,7 +40,7 @@ A.setup = function () {
   // boats can sail off the map too, onto the world's own water, when there is water to sail on
   G.navy = defs.some(d => d.type === 'boat') && (T.type.includes(T.WATER) || defs.some(d => d.warship));
   G.ext = G.air || G.navy;
-  A.M = G.ext ? Math.round(U.clamp(Math.max(T.WX, T.WY) * 4, 24000, 40000) / 100) * 100 : 0; // deep enough to keep airfields far out of reach of the front
+  A.M = G.ext ? Math.round(U.clamp(Math.max(T.WX, T.WY) * 8, 48000, 80000) / 100) * 100 : 0; // deep enough to keep airfields far out of reach of the front
   A.box = { x0: -A.M, y0: -A.M, x1: T.WX + A.M, y1: T.WY + A.M };
   A.outer = null;
   // the whole airspace coarsely, and a sharper ring 4 km around the map
@@ -66,7 +66,32 @@ A.rearWater = function (s, tx, ty) {
   for (const p of A[k]) { const d = U.dist(p.x, p.y, tx, ty); if (d < bd) { bd = d; best = p; } }
   return best;
 };
+// ground units' gates: dry, passable ground just inside the map edge. Off the map (the rear area) a unit drives straight,
+// so it must come back on in the region it left from (or, never having been on the map, the goal's): otherwise it would
+// go round a river through the rear area, or drive straight over it back onto the map
+A.landGate = function (u, x, y) {
+  if (!A.lgates) {
+    A.lgates = [];
+    const I = 30, S = 40;
+    for (let t = I; t < T.WX - I; t += S) A.lgates.push({ x: t, y: I }, { x: t, y: T.WY - I });
+    for (let t = I; t < T.WY - I; t += S) A.lgates.push({ x: I, y: t }, { x: T.WX - I, y: t });
+    A.lgates = A.lgates.filter(g => !T.wetAt(g.x, g.y));
+  }
+  const inside = A.onMap(u.x, u.y);
+  // off the map and never on it: the bank it is behind (the region of the edge nearest it), not the goal's
+  const nearEdge = () => { let b = null, bd = Infinity; for (const g of A.lgates) { const c = AI.cellComp(u.def, g.x, g.y); if (c < 0) continue; const dd = U.dist(u.x, u.y, g.x, g.y); if (dd < bd) { bd = dd; b = c; } } return b == null ? -1 : b; };
+  let comp = inside ? AI.cellComp(u.def, u.x, u.y) : (u._offComp != null && u._offComp >= 0 ? u._offComp : nearEdge());
+  if (comp < 0 && inside) comp = AI.cellComp(u.def, x, y);
+  let best = null, bs = Infinity;
+  for (const g of A.lgates) {
+    if (comp >= 0 && AI.cellComp(u.def, g.x, g.y) !== comp) continue;
+    const s = U.dist(u.x, u.y, g.x, g.y) + U.dist(g.x, g.y, x, y);
+    if (s < bs) { bs = s; best = g; }
+  }
+  return best;
+};
 A.gate = function (u, x, y) {
+  if (u.def.move !== 'boat') return A.landGate(u, x, y);
   if (!A.gates) {
     A.gates = [];
     const I = 30, S = 40;
@@ -95,9 +120,9 @@ A.inZone = (s, x, y) => { const z = A.zone(s); return x >= z.x0 && x <= z.x1 && 
 {
   const inDep = G.inDeploy, placeOK = G.placeOK, canStand = G.canStand;
   G.inDeploy = (s, x, y, def) => {
-    if (def && def.airfield) return G.air && A.inZone(s, x, y) && A.landAt(x, y);
-    // destroyers and cruisers: only out in the rear water area
+    // destroyers, cruisers and carriers: only out in the rear water area
     if (def && def.warship) return G.navy && !A.onMap(x, y) && A.inZone(s, x, y) && !A.landAt(x, y);
+    if (def && def.airfield) return G.air && A.inZone(s, x, y) && A.landAt(x, y);
     if (G.ext && A.rearDef(def) && !A.onMap(x, y) && A.inZone(s, x, y)) return def.type === 'heli' || (def.type === 'boat') !== A.landAt(x, y);
     return inDep(s, x, y, def);
   };
@@ -112,9 +137,12 @@ A.fields = side => G.units.filter(u => u.alive && u.def.airfield && u.side === s
 A.field = function (u) {
   const p = u.pl;
   if (p.home && p.home.alive && p.state === 'air') return p.home;
+  // reassigned to another base (the panel's Base button): it keeps using the one it is parked on, and lands at the new one
+  // after its next sortie
+  if (p.base && p.base.alive && p.state !== 'park' && A.fields(u.side, u.def).includes(p.base)) return (p.field = p.base);
   if (p.field && p.field.alive) return p.field;
   let best = null, bd = Infinity;
-  for (const f of A.fields(u.side)) { const d = U.dist(f.x, f.y, u.x, u.y); if (d < bd) { bd = d; best = f; } }
+  for (const f of A.fields(u.side, u.def)) { const d = U.dist(f.x, f.y, u.x, u.y); if (d < bd) { bd = d; best = f; } }
   return (p.field = best);
 };
 A.park = function (u, f) {
@@ -228,7 +256,8 @@ A.pickTarget = function (u) {
   const guns = u.weapons.some(s => s.w.fwd && !s.w.bomb && s.ammo > 0);
   const bombs = u.weapons.some(s => s.w.bomb && s.ammo > 0);
   const cas = p.cas;
-  const hunts = guns && (d.role === 'fighter' || !bombs && d.role !== 'attack');
+  const aam = u.weapons.some(s => s.w.k === 'AA' && s.w.ms && s.ammo > 0); // air-to-air missiles
+  const hunts = (guns || aam) && (d.role === 'fighter' || !bombs && d.role !== 'attack');
   const strikes = bombs || ((d.role === 'attack' || cas) && guns) || u.weapons.some(s => s.w.rkt && s.ammo > 0);
   let best = null, bs = -Infinity;
   for (const e of G.units) {
@@ -345,6 +374,7 @@ Unit.prototype.planeUpdate = function (dt) {
   // circling the station: throttled back to loiter speed; otherwise full speed
   const vn = orbit && dist < orbit * 2 && !p.rtb ? v * A.LOITER : v;
   const tr = A.turnRate(this, vn) * dt;
+  { const nw = G.notchWant && G.notchWant(this); if (nw != null) want = nw; } // notching a radar missile comes before anything else
   this.heading += U.clamp(U.angDiff(this.heading, want), -tr, tr);
   this.x += Math.cos(this.heading) * vn * dt; this.y += Math.sin(this.heading) * vn * dt;
   if (b) { this.x = U.clamp(this.x, b.x0, b.x1); this.y = U.clamp(this.y, b.y0, b.y1); }
@@ -488,7 +518,7 @@ A.drawOuter = function (c) {
   if (A.near) c.drawImage(A.near, -4000, -4000, T.WX + 8000, T.WY + 8000);
   // sharp ground around each airfield, rendered the first time it is drawn (feathered so it blends in)
   for (const f of G.units) {
-    if (!f.alive || !f.def.airfield || A.onMap(f.x, f.y)) continue;
+    if (!f.alive || !f.def.airfield || f.def.type === 'boat' || A.onMap(f.x, f.y)) continue; // (not carriers: no airstrip to blend in)
     if (!f._patch) {
       const R = 1500, cv = A.renderRegion(f.x - R, f.y - R, 2 * R, 2 * R, 8), x = cv.getContext('2d');
       x.globalCompositeOperation = 'destination-in';
@@ -506,10 +536,24 @@ A.drawEdge = function (c, px) {
   c.fillRect(-M, -M, W + 2 * M, M); c.fillRect(-M, H, W + 2 * M, M); c.fillRect(-M, 0, M, H); c.fillRect(W, 0, M, H);
   c.strokeStyle = 'rgba(240,232,196,0.6)'; c.lineWidth = 2 * px; c.setLineDash([14 * px, 8 * px]); c.strokeRect(0, 0, W, H); c.setLineDash([]);
 };
+// a base's short name for the panel: "Airfield 2", "Carrier 1"
+A.baseName = function (f) {
+  const same = G.units.filter(x => x.alive && x.side === f.side && x.def.airfield && !!x.def.carrier === !!f.def.carrier);
+  return (f.def.carrier ? 'Carrier ' : 'Airfield ') + (same.indexOf(f) + 1);
+};
+// the Base button: assign the selected planes to the next base they can use
+A.cycleBase = function (sel) {
+  const pl = sel.filter(u => u.pl && u.side === G.player);
+  if (!pl.length) return;
+  const opts = A.fields(pl[0].side, pl[0].def); if (opts.length < 2) return;
+  const cur = pl[0].pl.base && pl[0].pl.base.alive ? pl[0].pl.base : A.field(pl[0]), nx = opts[(opts.indexOf(cur) + 1) % opts.length];
+  for (const u of pl) if (A.fields(u.side, u.def).includes(nx)) u.pl.base = nx;
+  G.msg(`${pl.length > 1 ? pl.length + ' aircraft' : pl[0].def.name} assigned to ${A.baseName(nx)}${pl.some(u => u.pl.state === 'park' && u.pl.field !== nx) ? ': moves there after its next sortie' : ''}`, G.player);
+};
 // airfields: a grass strip with hangars
 A.drawFields = function (c) {
   for (const f of G.units) {
-    if (!f.alive || !f.def.airfield || (f.side !== G.player && !G.spectate && !f.visible[G.player])) continue;
+    if (!f.alive || !f.def.airfield || f.def.carrier || (f.side !== G.player && !G.spectate && !f.visible[G.player])) continue;
     c.save(); c.translate(f.x, f.y); c.rotate(f.heading || 0);
     c.fillStyle = 'rgba(176,186,120,0.92)'; c.fillRect(-230, -22, 460, 44);
     c.strokeStyle = 'rgba(240,240,220,0.7)'; c.lineWidth = 2; c.setLineDash([20, 14]); c.beginPath(); c.moveTo(-210, 0); c.lineTo(210, 0); c.stroke(); c.setLineDash([]);
@@ -532,11 +576,12 @@ A.rows = function (u) {
   const d = u.def, p = u.pl;
   const fuel = `<span class="dim">Fuel</span> <span class="${p.fuel < d.fuel * 0.25 ? 'bad' : p.fuel < d.fuel * 0.5 ? 'warn' : ''}">${Math.round(p.fuel / d.fuel * 100)}%</span> (${Math.floor(p.fuel / 60)}:${String(Math.floor(p.fuel % 60)).padStart(2, '0')} of flying)`;
   let st;
+  const reb = p.base && p.base.alive && p.state === 'park' && p.field !== p.base ? `<div class="row warn">Reassigned to ${A.baseName(p.base)}: lands there after its next sortie</div>` : '';
   if (p.state === 'park') st = !A.field(u) ? '<span class="bad">No airfield</span>' : (p.station || p.tg) ? '<span class="warn">On the airfield, refuelling and rearming; takes off when ready</span>' : '<span class="dim">On the airfield. Give it a move order to send it out: it circles there, attacks enemy aircraft nearby, and bombs targets if it carries bombs</span>';
   else if (p.rtb) st = '<span class="warn">Returning to the airfield</span>';
   else if (p.tg) st = `<span class="good">Attacking ${p.tg.airborne ? 'aircraft' : 'ground target'}: ${p.tg.visible[G.player] ? G.uname(p.tg) : 'unseen'}</span>`;
   else st = '<span class="dim">On station, circling</span>';
-  return `<div class="row">${fuel}</div><div class="row">${st}</div><div class="row dim">${{ fighter: 'Fighter: hunts enemy aircraft near its station', bomber: 'Bomber: bombs ground targets near its station', attack: 'Ground attack: bombs, then strafes, ground targets near its station', recon: 'Reconnaissance: flies high and sees far' }[d.role] || ''}. Height ${Math.round(u.alt)} m, ${Math.round(d.speed)} km/h</div>`;
+  return `<div class="row">${fuel}</div><div class="row">${st}</div>${reb}<div class="row dim">${{ fighter: 'Fighter: hunts enemy aircraft near its station', bomber: 'Bomber: bombs ground targets near its station', attack: 'Ground attack: bombs, then strafes, ground targets near its station', recon: 'Reconnaissance: flies high and sees far' }[d.role] || ''}. Height ${Math.round(u.alt)} m, ${Math.round(d.speed)} km/h</div>`;
 };
 
 // ---- AI: stations for its planes, and where its airfield goes

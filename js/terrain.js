@@ -686,13 +686,13 @@ T.pickZones = function (opts) {
 
 // the optional extra zone out at sea: open water (well off the shore) that boats from both deployment zones can reach, as near the
 // middle of the map as possible and clear of the other zones. Returns false when the map has no suitable water
-T.addSeaZone = function () {
+T.addSeaZone = function (blue) {
   const N = T.NX, NY = T.NY, C = T.CELL, M = N * NY, W = new Uint8Array(M);
   for (let k = 0; k < M; k++) W[k] = T.type[k] === T.WATER && !T.deck[k] ? 1 : 0;
   // distance from the shore, in cells (capped)
   const D = new Uint8Array(M).fill(255), q = new Int32Array(M); let qh = 0, qt = 0;
   for (let k = 0; k < M; k++) if (!W[k]) { D[k] = 0; q[qt++] = k; }
-  while (qh < qt) { const k = q[qh++], x = k % N, d = D[k]; if (d >= 40) continue; for (const m of [x > 0 ? k - 1 : -1, x < N - 1 ? k + 1 : -1, k >= N ? k - N : -1, k < M - N ? k + N : -1]) if (m >= 0 && D[m] === 255) { D[m] = d + 1; q[qt++] = m; } }
+  while (qh < qt) { const k = q[qh++], x = k % N, d = D[k]; if (d >= 120) continue; for (const m of [x > 0 ? k - 1 : -1, x < N - 1 ? k + 1 : -1, k >= N ? k - N : -1, k < M - N ? k + N : -1]) if (m >= 0 && D[m] === 255) { D[m] = d + 1; q[qt++] = m; } }
   // which water each side can launch into
   const reach = (x0, x1) => {
     const R = new Uint8Array(M); qh = 0; qt = 0;
@@ -703,17 +703,26 @@ T.addSeaZone = function () {
   const RB = reach(0, 800), RR = reach(T.WX - 800, T.WX); // the deployment zones (G.deployZone)
   let best = null, bs = -Infinity;
   for (let j = 20; j < NY - 20; j += 3) for (let i = 20; i < N - 20; i += 3) {
-    const k = j * N + i; if (!W[k] || !(RB[k] || RR[k]) || D[k] < 6) continue;
+    // coastal: 60–300 m off a shore; blue water: 600 m or more from any land
+    const k = j * N + i; if (!W[k] || !(RB[k] || RR[k]) || (blue ? D[k] < 60 : D[k] < 6 || D[k] > 30)) continue;
     const x = (i + 0.5) * C, y = (j + 0.5) * C;
     if (x < 1050 || x > T.WX - 1050) continue; // never inside (or on the edge of) a deployment zone
-    const near = Math.min(...T.zones.map(z => U.dist(x, y, z.x, z.y)));
-    if (near < 600) continue;
-    const s = -Math.abs(x - T.WX / 2) / T.WX * 3 + (RB[k] && RR[k] ? 1.5 : 0) + Math.min(D[k], 25) / 25 + Math.min(near, 1500) / 3000;
+    const near = T.zones.length ? Math.min(...T.zones.map(z => U.dist(x, y, z.x, z.y))) : 3000;
+    if (near < 700) continue;
+    const s = -Math.abs(x - T.WX / 2) / T.WX * 3 + (RB[k] && RR[k] ? 1.5 : 0) + (blue ? Math.min(D[k], 120) / 120 : Math.min(D[k], 25) / 25) + Math.min(near, 1500) / 1500;
     if (s > bs) { bs = s; best = { x, y }; }
   }
   if (!best) return false;
-  T.zones.push({ name: 'ABCDEFGHIJK'[T.zones.length], x: best.x, y: best.y, r: 170, val: 1, label: 'Anchorage', extraSea: true });
+  const used = new Set(T.zones.map(z => z.label)), labels = blue ? ['Blue Water', 'Open Sea', 'Sea Lane', 'Deep Station'] : ['Anchorage', 'Roadstead', 'Sound', 'Approaches'];
+  T.zones.push({ name: 'ABCDEFGHIJKLMNOP'[T.zones.length], x: best.x, y: best.y, r: blue ? 220 : 170, val: 1, label: labels.find(l => !used.has(l)) || labels[0], extraSea: true, blue: !!blue });
   return true;
+};
+// n coastal and nb blue-water zones; returns how many of each could not be placed
+T.addSeaZones = function (n, nb) {
+  let mc = 0, mb = 0;
+  for (let i = 0; i < nb; i++) if (!T.addSeaZone(true)) mb++;
+  for (let i = 0; i < n; i++) if (!T.addSeaZone(false)) mc++;
+  return { mc, mb };
 };
 T.roadPath = function (a, b, roadGrid, RG, RGY, base) {
   const CS = 20;

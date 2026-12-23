@@ -142,7 +142,7 @@ G.sigint = function (side) {
   G[k] = G[k] || new Map();
   const conf = typeof UI !== 'undefined' && UI.intel ? UI.intel().conf : 0.5, out = [];
   for (const r of G.units) {
-    if (!r.alive || r.side === side || r.mountedIn || !(r.def.airRadar || r.def.radar)) continue;
+    if (r.side === side || !(G.emitting ? G.emitting(r) : r.alive && !r.mountedIn && (r.def.airRadar || r.def.radar))) continue; // switched-off radars (EMCON) give nothing away
     if (r.visible[side]) continue; // in sight: no circle needed (the fix is kept for when it drops out of sight again)
     // one fix per radar, made when it is first picked up; it then firms up as the intercepts build: the circle shrinks
     // over about four minutes to 40% of its first size and its centre slides with it (the radar always stays inside),
@@ -150,7 +150,7 @@ G.sigint = function (side) {
     let f = G[k].get(r.id);
     if (!f || U.dist(r.x, r.y, f.rx, f.ry) > 300) {
       const err0 = 250 + (1 - conf) * 1000 + Math.random() * 250, a = Math.random() * Math.PI * 2, o = Math.random() * 0.85;
-      f = { t0: now, rx: r.x, ry: r.y, err0, ox: Math.cos(a) * o, oy: Math.sin(a) * o, kind: r.def.airRadar ? 'SAM radar' : 'Counter-battery radar' };
+      f = { t0: now, rx: r.x, ry: r.y, err0, ox: Math.cos(a) * o, oy: Math.sin(a) * o, kind: r.def.airRadar ? 'SAM radar' : r.def.radar ? 'Counter-battery radar' : r.def.type === 'boat' ? 'Ship radar' : 'Coastal radar' };
       G[k].set(r.id, f);
     }
     const firm = 1 - 0.6 * U.clamp((now - f.t0) / 240, 0, 1);

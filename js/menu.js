@@ -13,14 +13,11 @@ const MENU = {
     { name: 'Arena', note: 'A curated battlefield: lane roads and balanced objectives' },
     { name: 'Free placement', note: 'Click anywhere on the continent and fight on whatever is there' },
   ],
-  SEA: [
-    { name: 'Off', note: '' },
-    { name: 'On', note: 'Adds one extra zone out on open water (only boats can take it), on maps with water both sides can reach by boat' },
-  ],
+  SEA: ['None', '1', '2', '3'],
   VICTORY: [
     { name: 'Score', note: 'Zones earn score over time; first to the target wins' },
     { name: 'Capture all', note: 'Hold every zone for 3 minutes to win; at the time limit, most zones wins' },
-    { name: 'Annihilation', note: 'Wipe out every enemy unit on the field (buildings don’t count); a side left with nothing for a minute loses' },
+    { name: 'Annihilation', note: 'Wipe out every enemy unit on the field (buildings don’t count), or hold every zone, destroy every enemy depot on the map and keep 5+ units in their deployment zone for 10 minutes (all three at once)' },
   ],
   POINTS: [1000, 1500, 2000, 3000, 5000, 'Custom'],
   ZONES: [1, 2, 3, 4, 5, 6, 7, 8, 9],
@@ -71,7 +68,7 @@ MENU.readHash = function () {
   c.size = num(h.get('m'), 1, 4); c.cw = U.clamp(num(h.get('cw'), 8, 99), 2, MENU.CUSTOM_MAX); c.ch = U.clamp(num(h.get('ch'), 6, 99), 2, MENU.CUSTOM_MAX);
   c.terr = num(h.get('t'), 0, WG.TERRAINS.length - 1);
   c.x = h.get('x') != null ? num(h.get('x'), -10, 9999) / 10 : -1; c.y = h.get('y') != null ? num(h.get('y'), -10, 9999) / 10 : -1;
-  c.pts = num(h.get('p'), 2, 5); c.cp = U.clamp(num(h.get('cp'), 2500, 100000), 100, 100000); c.len = num(h.get('l'), 1, 5); c.diff = num(h.get('d'), 1, 2); c.inc = num(h.get('i'), 3, 5); c.zn = num(h.get('z'), 4, 8); c.vic = num(h.get('v'), 0, 2); c.sea = num(h.get('sea'), 0, 1); c.sw = num(h.get('sw'), 0, 1); c.ns = num(h.get('ns'), 0, 1);
+  c.pts = num(h.get('p'), 2, 5); c.cp = U.clamp(num(h.get('cp'), 2500, 100000), 100, 100000); c.len = num(h.get('l'), 1, 5); c.diff = num(h.get('d'), 1, 2); c.inc = num(h.get('i'), 3, 5); c.zn = num(h.get('z'), 4, 8); c.vic = num(h.get('v'), 0, 2); c.sea = num(h.get('sea'), 0, 3); c.bw = num(h.get('bw'), 0, 3); c.sw = num(h.get('sw'), 0, 1); c.ns = num(h.get('ns'), 0, 1);
   c.side = num(h.get('ps'), 0, 2);
   // "id" or "id*3" (three of that orbat)
   c.fn = { B: {}, R: {} };
@@ -82,7 +79,7 @@ MENU.readHash = function () {
 };
 MENU.hashStr = function (seed) {
   const c = MENU.cfg;
-  let s = `c=${c.cont}&mo=${c.mode}&rg=${c.region}&m=${c.size}&cw=${c.cw}&ch=${c.ch}&t=${c.terr}&p=${c.pts}&cp=${c.cp}&z=${c.zn}&i=${c.inc}&l=${c.len}&d=${c.diff}&v=${c.vic}&sea=${c.sea}&sw=${c.sw}&ns=${c.ns}&ps=${c.side}&fb=${MENU.forceStr('B')}&fr=${MENU.forceStr('R')}&ul=${c.lim}`;
+  let s = `c=${c.cont}&mo=${c.mode}&rg=${c.region}&m=${c.size}&cw=${c.cw}&ch=${c.ch}&t=${c.terr}&p=${c.pts}&cp=${c.cp}&z=${c.zn}&i=${c.inc}&l=${c.len}&d=${c.diff}&v=${c.vic}&sea=${c.sea}&bw=${c.bw}&sw=${c.sw}&ns=${c.ns}&ps=${c.side}&fb=${MENU.forceStr('B')}&fr=${MENU.forceStr('R')}&ul=${c.lim}`;
   if (c.cont === 1) s += `&s=${seed}`;
   return s;
 };
@@ -139,7 +136,8 @@ MENU.build = function () {
       </div><div class="mnote" id="mSizeNote"></div></div>
       <div class="mrow"><label>Capture zones</label><div class="seg">${seg('zn', MENU.ZONES)}</div></div>
       </div><div class="mcol">
-      <div class="mrow"><label>Sea zone</label><div class="seg">${seg('sea', MENU.SEA)}</div><div class="mnote" id="mSeaNote"></div></div>
+      <div class="mrow"><label>Coastal caps</label><div class="seg">${seg('sea', MENU.SEA)}</div></div>
+      <div class="mrow"><label>Blue-water caps</label><div class="seg">${seg('bw', MENU.SEA)}</div><div class="mnote" id="mSeaNote"></div></div>
       <div class="mrow"><label>Starting points</label><div class="seg">${seg('pts', MENU.POINTS)}</div>
         <div class="custom" id="mPtsCustom"><label>Points <input type="number" id="mPts" min="100" max="100000" step="100"></label></div>
         <div class="mnote" id="mPtsNote"></div></div>
@@ -303,7 +301,8 @@ MENU.orbOptions = function (taken) {
     if (auto.length) body += '<div class="fgrp">All units</div>' + auto.map(o => item(o, NATION[o.nation].name)).join('');
     land += era('land', e.id, `${e.name} (${span(e, hist)})`, body, hist.length + auto.length);
     const al = all.filter(o => o.kind === 'air' && o.era === e.id), sl = all.filter(o => (o.kind === 'navy' || o.kind === 'coast') && o.era === e.id);
-    air += era('air', e.id, `${e.name} (${span(e, al)})`, byYear(al), al.length);
+    const alL = al.filter(o => !o.carrierWing), alC = al.filter(o => o.carrierWing);
+    air += era('air', e.id, `${e.name} (${span(e, al)})`, alC.length ? '<div class="fgrp">Land-based air wings</div>' + byYear(alL) + '<div class="fgrp">Carrier air wings</div>' + byYear(alC) : byYear(al), al.length);
     sea += era('sea', e.id, `${e.name} (${span(e, sl)})`, byYear(sl), sl.length);
   }
   const cu = all.filter(o => !o.builtin);
@@ -352,7 +351,8 @@ MENU.refresh = function (typing) {
   document.getElementById('mTerrNote').textContent = WG.TERRAINS[c.terr].note + ' — or click the map';
   document.getElementById('mLenNote').textContent = c.vic === 2 ? (L.min ? `Time limit ${L.min} minutes: then whoever destroyed more points of the other wins` : 'No time limit — the battle ends when one side is wiped out') : !L.min ? (c.vic === 1 ? 'No time limit — the battle ends when one side holds every zone' : `No time limit — first to ${L.goal} score wins`) : c.vic === 1 ? `Time limit ${L.min} minutes` : `First to ${L.goal} score, or the leader after ${L.min} minutes`;
   document.getElementById('mVicNote').textContent = MENU.VICTORY[c.vic].note;
-  document.getElementById('mSeaNote').textContent = c.sea ? (MENU.seaMissing ? 'This map has no open water both sides can reach: no sea zone' : MENU.SEA[1].note) : '';
+  { const m = MENU.seaMissing || { mc: 0, mb: 0 }, miss = [m.mc && `${m.mc} coastal`, m.mb && `${m.mb} blue-water`].filter(Boolean).join(' and ');
+    document.getElementById('mSeaNote').textContent = !(c.sea || c.bw) ? '' : 'Extra zones out on the water that only boats can take: coastal ones 60–300 m off a shore, blue-water ones 600 m+ from land' + (miss ? ` — no room on this map for ${miss}` : ''); }
   document.getElementById('mDiffNote').textContent = MENU.DIFFS[c.diff].note;
   const esc = U.esc || (t => t);
   for (const sd of ['B', 'R']) {
@@ -412,11 +412,11 @@ MENU.generate = function () {
   if (!MENU.isArena() && c.x < 0) MENU.pickSpot();
   const w = MENU.where();
   T.zoneCount = MENU.ZONES[c.zn];
-  const key = [MENU.wseed(), MENU.kind(), sz.wx, sz.wy, w.loc.x, w.loc.y, w.loc.rot, !!w.arena, T.zoneCount, c.sea].join('/');
+  const key = [MENU.wseed(), MENU.kind(), sz.wx, sz.wy, w.loc.x, w.loc.y, w.loc.rot, !!w.arena, T.zoneCount, c.sea, c.bw].join('/');
   if (MENU.genKey === key) return;
   MENU.pv = { z: 1, cx: sz.wx / 2, cy: sz.wy / 2 };
   T.setSize(sz.wx, sz.wy, sz.layout); T.generate(MENU.wseed(), w.loc, MENU.kind(), w.arena); T.bake();
-  MENU.seaMissing = !!c.sea && !T.addSeaZone();
+  MENU.seaMissing = T.addSeaZones(c.sea || 0, c.bw || 0);
   MENU.genKey = key;
   if (MENU.refresh && document.getElementById('mSeaNote')) MENU.refresh();
 };
@@ -476,7 +476,8 @@ MENU.mapCode = function () {
   parts.push(MENU.isArena() ? 'ARENA' + c.region : '@' + w.loc.x.toFixed(1) + ',' + w.loc.y.toFixed(1));
   parts.push(MENU.SIZES[c.size].custom ? 'C' + c.cw + 'x' + c.ch : 'S' + c.size);
   parts.push('Z' + c.zn);
-  if (c.sea) parts.push('SEA');
+  if (c.sea) parts.push('SEA' + c.sea);
+  if (c.bw) parts.push('BW' + c.bw);
   if (c.ns && !MENU.isArena()) parts.push('NS');
   if (c.sw) parts.push('SWAP');
   return parts.join(' ');
@@ -493,6 +494,8 @@ MENU.parseCode = function (str) {
     else if ((m = k.match(/^C(\d+)X(\d+)$/))) { c.size = MENU.SIZES.findIndex(s => s.custom); c.cw = +m[1]; c.ch = +m[2]; }
     else if ((m = k.match(/^Z(\d)$/))) c.zn = +m[1];
     else if (k === 'SEA') c.sea = 1;
+    else if ((m = k.match(/^SEA([0-3])$/))) c.sea = +m[1];
+    else if ((m = k.match(/^BW([0-3])$/))) c.bw = +m[1];
     else if (k === 'SWAP') c.sw = 1;
     else if (k === 'NS') c.ns = 1;
     else return null;
@@ -500,6 +503,7 @@ MENU.parseCode = function (str) {
   if (c.cont == null || c.mode == null || c.size == null || !MENU.SIZES[c.size] || (c.mode === 1 && !(isFinite(c.x) && isFinite(c.y)))) return null;
   if (c.cont === 1 && c.mode === 0) return null;
   if (c.sea == null) c.sea = 0;
+  if (c.bw == null) c.bw = 0;
   if (c.sw == null) c.sw = 0;
   if (c.ns == null) c.ns = 0;
   return c;
@@ -510,7 +514,7 @@ MENU.loadCode = function (str) {
   const c = MENU.cfg;
   if (p.cw) { c.cw = U.clamp(p.cw, 2, MENU.CUSTOM_MAX); c.ch = U.clamp(p.ch, 2, MENU.CUSTOM_MAX); }
   if (p.zn) c.zn = U.clamp(p.zn, 4, 8);
-  c.cont = p.cont; c.mode = p.mode; c.size = p.size; c.sea = p.sea; c.sw = p.sw; c.ns = p.ns;
+  c.cont = p.cont; c.mode = p.mode; c.size = p.size; c.sea = p.sea; c.bw = p.bw; c.sw = p.sw; c.ns = p.ns;
   if (p.seed != null) c.seed = p.seed;
   if (p.region != null) c.region = p.region;
   if (p.mode === 1) { c.x = p.x; c.y = p.y; }

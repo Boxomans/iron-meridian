@@ -118,7 +118,7 @@ UI.init = function () {
   addEventListener('keydown', UI.onKey);
   addEventListener('blur', () => { UI.keys.tab = false; });
   UI.countsEl = document.createElement('div'); UI.countsEl.id = 'counts'; document.body.appendChild(UI.countsEl);
-  addEventListener('keyup', e => { if (e.key === 'Alt') { e.preventDefault(); if (!UI.altOther && performance.now() - (UI.altDown || 0) < 300) { UI.altView = !UI.altView; G.msg(`Group view ${UI.altView ? 'on' : 'off'} (tap Alt to toggle, hold to peek)`); } } UI.keys[e.key.toLowerCase()] = false; if (e.key.toLowerCase() === 'v') { UI.losTool = false; UI.cursorLos = false; } if (e.key.toLowerCase() === 'q') UI.cursorLos = false; });
+  addEventListener('keyup', e => { if (e.key === 'Alt') { e.preventDefault(); if (!UI.altOther && performance.now() - (UI.altDown || 0) < 300) { UI.altView = !UI.altView; G.msg(`Group view ${UI.altView ? 'on' : 'off'} (tap Alt to toggle, hold to peek)`); } } UI.keys[e.key.toLowerCase()] = false; if (KEYS.is('los', e.key.toLowerCase())) { UI.losTool = false; UI.cursorLos = false; } if (KEYS.is('cursorLos', e.key.toLowerCase())) UI.cursorLos = false; });
   addEventListener('blur', () => { UI.keys = {}; UI.losTool = false; });
   UI.mm.addEventListener('mousedown', UI.onMini);
   UI.mm.addEventListener('mousemove', e => { if (e.buttons & 1) UI.onMini(e); });
@@ -126,7 +126,7 @@ UI.init = function () {
   document.getElementById('btnStart').onclick = () => G.startBattle();
   document.getElementById('btnHelp').onclick = () => UI.toggleHelp();
   document.getElementById('btnMenu').onclick = () => MENU.openPause();
-  document.getElementById('help').onclick = () => UI.toggleHelp(false);
+  document.getElementById('help').onclick = KEYS.click;
   document.querySelectorAll('[data-speed]').forEach(b => b.onclick = () => { G.speedIdx = +b.dataset.speed; G.paused = false; });
   document.getElementById('btnPause').onclick = () => G.paused = !G.paused;
   document.getElementById('selpanel').addEventListener('mousedown', UI.onPanel);
@@ -139,6 +139,8 @@ UI.buildShop = function () {
   tabs.onclick = e => { const b = e.target.closest('button'); if (b) { UI.shopCat = b.dataset.cat; UI.renderShop(); } };
   const list = document.getElementById('shopList');
   list.onclick = e => {
+    const sec = e.target.closest('[data-sec]');
+    if (sec) { UI.shopShut = UI.shopShut || new Set(); const k = sec.dataset.sec; if (UI.shopShut.has(k)) UI.shopShut.delete(k); else UI.shopShut.add(k); UI.renderShop(); return; }
     const card = e.target.closest('.card'); if (!card) return;
     if (card.dataset.free) { if (G.freeLeft(G.player, card.dataset.free) > 0) { UI.mode = 'place'; UI.placing = 'free:' + card.dataset.free; UI.borrow = false; } return; }
     const def = DEFS[card.dataset.key];
@@ -162,6 +164,23 @@ UI.buildShop = function () {
   list.onmouseleave = () => document.getElementById('tooltip').style.display = 'none';
   UI.renderShop();
 };
+// the buy list's sections for aircraft and boats: [id, name, tooltip] in order, and which one a unit goes in
+UI.SHOP_BROWN = new Set(['w1fr_vb', 'w2su_bk', 'e_fr_monitor', 'e_su_bk', 'c_us_pbr', 'c_us_mk3', 'c_su_shmel', 'e_us_pcf']);
+UI.shopSections = function (cat) {
+  if (cat === 'AIR') return {
+    order: [['field', 'Airfields', 'Bases for land-based aircraft'], ['lf', 'Land fighters', 'Land-based fighters: fly from airfields'],
+      ['ls', 'Land strike', 'Land-based attack, bomber and anti-radar aircraft: fly from airfields'], ['cf', 'Carrier fighters', 'Carrier-based fighters: fly from carriers (or airfields)'],
+      ['cs', 'Carrier strike', 'Carrier-based attack, bomber and anti-radar aircraft: fly from carriers (or airfields)'], ['rec', 'Reconnaissance', 'Spotter aircraft']],
+    of: d => d.airfield ? 'field' : d.role === 'recon' ? 'rec' : (d.navy ? 'c' : 'l') + (d.role === 'fighter' ? 'f' : 's'),
+  };
+  if (cat === 'NAV') return {
+    order: [['blue', 'Blue water', 'Ocean-going warships: carriers, cruisers and destroyers. They stand off in the rear water area'],
+      ['green', 'Green water', 'Coastal warships: frigates, corvettes, missile, torpedo and patrol boats'],
+      ['brown', 'Brown water', 'River craft: river patrol boats, armoured boats and monitors'], ['sup', 'Supply', 'Supply boats: keep the others stocked']],
+    of: d => d.supBoat ? 'sup' : d.warship === 'FF' || d.warship === 'FFG' ? 'green' : d.warship ? 'blue' : UI.SHOP_BROWN.has(d.key) ? 'brown' : 'green',
+  };
+  return null;
+};
 UI.renderShop = function () {
   // only the categories this side's orbats have
   const cats = new Set(G.rosterDefs(G.player).map(d => d.cat));
@@ -178,13 +197,26 @@ UI.renderShop = function () {
   const aa = G.freeAA(G.player);
   const free = G.phase !== 'deploy' ? '' : [['rear', 'Rear depot', 'LOG'], ['aa', aa && aa.name, 'AA']].filter(([k, n, cat]) => n && cat === UI.shopCat && G.freeLeft(G.player, k) > 0)
     .map(([k, n]) => `<div class="card freec" data-free="${k}" data-key=""><div class="cn"><span class="cnm">${n}</span><span class="cc"><span class="left">×${G.freeLeft(G.player, k)}</span> <span class="price">free</span></span></div><div class="cs">${k === 'rear' ? 'Never runs dry · place in your deployment zone' : 'Starting air defence · place in your deployment zone'}</div></div>`).join('');
-  document.getElementById('shopList').innerHTML = free + defs.map(d => {
+  const card = d => {
     const tr = d.transport ? DEFS[d.transport] : null;
     const main = d.battery ? `Battery radar: place it, then its ${d.battery[0][1]} launchers · sees ${(d.airRadar / 1000).toFixed(0)} km` : d.tel && d.samSys ? `${W[d.weapons[0][0]].n} · ${(W[d.weapons[0][0]].rh / 1000).toFixed(0)} km · needs its radar within ${SAM_LINK / 1000} km` : d.weapons.map(w => W[w[0]].n).slice(0, 2).join(', ') || (d.radar ? 'Counter-battery radar' : 'unarmed');
     const left = G.avail(G.player, d.key);
     return `<div class="card${left <= 0 ? ' gone' : ''}" data-key="${d.key}" title="${left <= 0 && G.borrowLeft(G.player, d.key) > 0 ? 'Shift-click to borrow from a neighbouring front at double price' : ''}"><div class="cn"><span class="cnm">${many && natOf(d) && NATION[natOf(d)] ? `<span class="ntag">${NATION[natOf(d)].short}</span>` : ''}${d.name}</span><span class="cc">${left < Infinity ? `<span class="left">×${left}</span> ` : ''}<span class="price">${G.totalCost(d)}</span></span></div>
       <div class="cs">${tr ? '+ ' + tr.name + ' · ' : ''}${main}</div></div>`;
-  }).join('');
+  };
+  // aircraft and boats come in collapsible sections (click a header to fold it)
+  const sg = UI.shopSections(UI.shopCat);
+  if (!sg) document.getElementById('shopList').innerHTML = free + defs.map(card).join('');
+  else {
+    UI.shopShut = UI.shopShut || new Set();
+    let h = free;
+    for (const [id, name, tip] of sg.order) {
+      const l = defs.filter(d => sg.of(d) === id); if (!l.length) continue;
+      const shut = UI.shopShut.has(UI.shopCat + id);
+      h += `<div class="shsec${shut ? ' shut' : ''}" data-sec="${UI.shopCat + id}" title="${tip}">${shut ? '▸' : '▾'} ${name} <span class="dim">${l.length}</span></div>` + (shut ? '' : l.map(card).join(''));
+    }
+    document.getElementById('shopList').innerHTML = h;
+  }
   UI.shopAfford();
 };
 UI.shopAfford = function () {
@@ -204,14 +236,30 @@ UI.shopAfford = function () {
     c.title = bl > 0 ? `Sold out. Shift-click to borrow from a neighbouring front at double price (${bl} more available)` : '';
   });
 };
-UI.weaponRow = function (w, ammo, max) {
+// the rearm toggle for a weapon of a unit type: does running out of it send the unit back (RTB / to resupply)?
+// the rearm threshold button, for one unit or a selection (shows the first unit's setting, or "mixed")
+UI.rearmBtn = function (us) {
+  const vs = [...new Set(us.map(G.rearmAt))], pl = us.every(u => u.def.plane);
+  return `<button data-act="rearmat" title="${pl ? 'Return to base once every RTB weapon is down to this' : 'Go to resupply (with auto-resupply on) once any Rearm weapon is down to this'}; 0% = only when empty. Click to change">${pl ? 'RTB' : 'Rearm'} at: ${vs.length > 1 ? 'mixed' : Math.round(vs[0] * 100) + '%'}</button>`;
+};
+UI.rtbBtn = function (side, def, i) {
+  const m = G.rtbCfg[side] && G.rtbCfg[side][def.key], on = m && m[i] != null ? m[i] : G.rtbDefault(def, i), lbl = def.plane ? 'RTB' : 'Rearm';
+  return `<button class="rtbt${on ? ' on' : ''}" data-rtb="${def.key}|${i}" title="${def.plane ? (on ? 'Returns to base once this and every other RTB weapon is empty' : 'Can run out of this without returning to base') : (on ? 'Goes to resupply when this runs low' : 'Can run low or empty on this without going to resupply')} — click to change (all ${def.name}s)">${lbl}: ${on ? 'On' : 'Off'}</button>`;
+};
+// why a plane can't be bought: no base it may use (land planes never use carriers; carrier planes use a carrier, or an airfield if there is none)
+UI.noBaseMsg = function (d) {
+  const any = A.fields(G.player).length;
+  if (d.navy) return 'Place a carrier first (or an airfield): carrier aircraft are bought onto its deck';
+  return any ? 'Land-based aircraft need an airfield: carriers take only carrier aircraft. Place an airfield in your rear area first' : 'Place an airfield first: planes are bought onto it';
+};
+UI.weaponRow = function (w, ammo, max, tog) {
   // range text in the colour of the weapon's ring on the map
   const ring = t => w.k === 'SMOKE' ? t : `<span style="color:${R.ringCol(w)}" title="${R.ringKind(w)} range ring">${t}</span>`;
   const rng = w.ind ? `${ring((w.rg / 1000).toFixed(1) + ' km ind.')} · ${w.sal ? `salvo of ${w.sal}` : `${Math.round(60 / w.rt)}/min, then ${(60 / w.rs).toFixed(1).replace('.0', '')}/min`}` : [w.rg ? ring(w.rg + ' m') : '', w.rh ? `<span class="aa" title="anti-air range ring (dashed)">${w.rh} m AA</span>` : ''].filter(Boolean).join(' / ');
   const r2 = v => +(+(v || 0)).toFixed(2);
   const stat = w.k === 'SMOKE' ? 'smoke' : w.k === 'AA' ? `dmg ${r2(w.he)}` : `AP ${r2(w.ap)} · HE ${r2(w.he)}`;
   const am = ammo != null ? `<span class="${ammo === 0 ? 'bad' : ammo < max * 0.25 ? 'warn' : ''}">${ammo}/${max}</span>` : w.am;
-  return `<tr><td>${w.n}</td><td>${rng}</td><td>${stat}</td><td>${am}</td></tr>`;
+  return `<tr><td>${w.n}</td><td>${rng}</td><td>${stat}</td><td>${am}</td>${tog != null ? `<td>${tog}</td>` : ''}</tr>`;
 };
 UI.defHTML = function (d) {
   const a = d.armor;
@@ -244,15 +292,17 @@ UI.renderPanel = function () {
       if (d.depotKit) b += '<button data-act="depot" class="primary">Establish depot (K)</button>';
       if (d.depot) b += `<button data-act="heliok" class="${u.noHeli ? '' : 'on'}" title="Whether helicopters land and rearm at this depot">Helicopters: ${u.noHeli ? 'Not here' : 'Rearm here'}</button>`;
       if (L.isTruck(u)) b += `<button data-act="autolog" class="${u.autoLog ? 'on' : ''}">Auto supply runs: ${u.autoLog ? 'On' : 'Off'}</button>` + (L.isBoat(u) ? '' : `<button data-act="logmode" title="Depots: carries supply from the rear depots to the forward depots. Units: runs ammo out to units short of it, loading at the nearest depot">Runs to: ${L.logMode(u) === 'units' ? 'Units' : 'Depots'}</button>`);
-      else if (d.plane) b += `<button data-act="cas" class="${u.pl.cas ? 'on' : ''}" title="Strike any spotted enemy, keeping clear of known AA (dashed red rings)">Auto CAS: ${u.pl.cas ? 'On' : 'Off'}</button>`;
+      else if (d.plane) b += (A.fields(u.side, d).length > 1 ? `<button data-act="base" title="Which airfield or carrier this plane flies from: click for the next one. It switches the next time it lands">Base: ${A.baseName(u.pl.base && u.pl.base.alive ? u.pl.base : A.field(u) || A.fields(u.side, d)[0])} ▸</button>` : '') + `<button data-act="cas" class="${u.pl.cas ? 'on' : ''}" title="Strike any spotted enemy, keeping clear of known AA (dashed red rings)">Auto CAS: ${u.pl.cas ? 'On' : 'Off'}</button>`;
       else if (!d.static && u.weapons.length) b += `<button data-act="autosup" class="${u.autoSup ? 'on' : ''}">Auto-resupply: ${u.autoSup ? 'On' : 'Off'}</button>`;
+      if (!d.static && !L.isTruck(u) && u.weapons.some(s => s.max > 0)) b += UI.rearmBtn([u]);
+      if (G.hasRadar && (G.hasRadarOrAc ? G.hasRadarOrAc(u) : G.hasRadar(u))) b += `<button data-act="emcon" class="${u.emcon ? '' : 'on'}" title="EMCON: switch the radar off so enemy signals intelligence can't fix it and anti-radiation missiles can't home on it — it then sees (and guides) nothing">Radar: ${u.emcon ? 'Off (EMCON)' : 'Emitting'}</button>`;
       if (u.bridges > 0) b += '<button data-act="bridge" class="primary">Lay bridge (O)</button>';
       if (UI.isArty(u)) b += `<button data-act="cb" class="${u.cbFire ? 'on' : ''}">Counter-battery (Z): ${u.cbFire ? 'On' : 'Off'}</button>`;
       if (UI.isArty(u)) b += `<button data-act="autoarty" class="${u.autoArty ? 'on' : ''}">Auto fire (J): ${u.autoArty ? 'On' : 'Off'}</button>`;
       if (!d.static) b += `<button data-act="stance">${['Fire at will', 'Return fire', 'Hold fire'][u.stance]}</button>${u.passenger ? '<button data-act="unload">Unload (U)</button>' : ''}<button data-act="stop">Stop</button>`;
       h += `<span class="btns">${b}</span>`;
     }
-    h += `</div><div class="row"><span class="dim">HP</span> ${hpT} &nbsp; <span class="dim">Morale</span> <span class="${u.supp > 70 ? 'bad' : u.supp > 40 ? 'warn' : ''}">${u.state()} (${Math.round(u.supp)})</span> &nbsp; <span class="dim">Armor</span> ${d.armor.join('/')} &nbsp; <span class="dim">Optics</span> <span class="optring" title="spotting range — the faint dotted white ring">${(OPTICS_NAME[d.optics] || (d.optics / 1000).toFixed(1) + ' km')} (${d.optics} m)</span> &nbsp; <span class="dim">Terrain</span> ${T.groundName(u.x, u.y)}, ${Math.round(T.heightAt(u.x, u.y))} m</div>`;
+    h += `</div><div class="row"><span class="dim">HP</span> ${hpT} &nbsp; ${d.depot || d.airfield || d.static && !d.weapons.length ? '' : `<span class="dim">Morale</span> <span class="${u.supp > 70 ? 'bad' : u.supp > 40 ? 'warn' : ''}">${u.state()} (${Math.round(u.supp)})</span> &nbsp; `}<span class="dim">Armor</span> ${d.armor.join('/')} &nbsp; <span class="dim">Optics</span> <span class="optring" title="spotting range — the faint dotted white ring">${(OPTICS_NAME[d.optics] || (d.optics / 1000).toFixed(1) + ' km')} (${d.optics} m)</span> &nbsp; <span class="dim">Terrain</span> ${T.groundName(u.x, u.y)}, ${Math.round(T.heightAt(u.x, u.y))} m</div>`;
     if (d.supply) h += `<div class="row good">Supply remaining: ${Math.round(u.supply)}/${d.supply}${d.depot ? (u.rear ? ` (rear depot: +${L.DEPOT_REGEN}/s from behind the lines; rearms and repairs within 200 m)` : ` (forward depot: no refill of its own, only what supply trucks bring up from a rear depot; rearms and repairs within 200 m)`) : ''}</div>`;
     if (d.depot) h += u.sab > 0 ? `<div class="row bad">Being sabotaged: ${Math.round(u.sab / L.SAB_T * 100)}% — drive off the enemy infantry within ${L.SAB_R} m</div>` : `<div class="row dim">Rifles can't hurt it: it takes explosives, shelling, or ${L.SAB_T} s of enemy infantry in among the crates</div>`;
     if (own && typeof FUEL !== 'undefined' && FUEL.range(u.def)) { const f = FUEL.get(u); h += `<div class="row"><span class="dim">Fuel</span> <span class="${f <= 0 ? 'bad' : f < FUEL.LOW ? 'warn' : ''}">${f <= 0 ? 'empty: refuel at a truck or depot' : Math.round(f * 100) + '%'}</span> <span class="dim">(${FUEL.range(u.def)} km)</span></div>`; }
@@ -267,7 +317,8 @@ UI.renderPanel = function () {
     else if (u.isHeli && own) h += u.alt < 1 ? `<div class="row warn">Landed — rearming (a full reload takes ${G.HELI_RELOAD} s); give any order to take off</div>`
       : u.alt < 40 ? `<div class="row warn">${u.supNear && !u.orders.length ? 'Landing' : 'Taking off'} — cannot fire below 40 m</div>`
       : `<div class="row dim">Idle within 200 m of a supply unit or depot, it lands to rearm (${G.HELI_RELOAD} s for a full load) and can't fire while down</div>`;
-    h += '<table>' + u.weapons.map(s => UI.weaponRow(s.w, s.ammo, s.max)).join('') + '</table>';
+    h += '<table>' + u.weapons.map((s, i) => UI.weaponRow(s.w, s.ammo, s.max, own && !d.static && s.max > 0 ? UI.rtbBtn(u.side, d, i) : null)).join('') + '</table>';
+    if (G.cmText && (d.flares || d.chaff)) h += `<div class="row" title="Decoys: flares spoof heat-seeking missiles, chaff radar-guided ones. One goes out for each missile fired at it; they refill on its base (helicopters when they rearm)">${G.cmText(u)}</div>`;
     // rear-area air defence: restocked from behind, not by trucks
     if (own && typeof FUEL !== 'undefined' && FUEL.rearAA(u)) {
       const nx = u.weapons.map(s => [s, FUEL.rearNext(s)]).filter(e => e[1] != null);
@@ -287,12 +338,35 @@ UI.renderPanel = function () {
     for (const s of sel) groups.set(s.def.name, (groups.get(s.def.name) || 0) + 1);
     const sups = sel.filter(x => !L.isTruck(x) && !x.def.static && !x.def.plane && x.weapons.length), planes = sel.filter(x => x.def.plane), allOn = sups.length && sups.every(x => x.autoSup);
     const avgAmmo = sel.reduce((a, x) => a + L.ammoFrac(x), 0) / sel.length;
-    let h = `<div class="ph"><b>${sel.length} units selected</b> <span class="dim">ammo ${Math.round(avgAmmo * 100)}%</span><span class="btns">${planes.length ? `<button data-act="cas" class="${planes.every(x => x.pl.cas) ? 'on' : ''}">Auto CAS: ${planes.every(x => x.pl.cas) ? 'On' : 'Off'}</button>` : ''}${sups.length ? `<button data-act="autosup" class="${allOn ? 'on' : ''}">Auto-resupply: ${allOn ? 'On' : 'Off'}</button>` : ''}${sel.some(L.isTruck) ? (() => { const on = sel.filter(L.isTruck).every(x => x.autoLog); const tr = sel.filter(x => L.isTruck(x) && !L.isBoat(x)), un = tr.length && tr.every(x => L.logMode(x) === 'units'); return `<button data-act="autolog" class="${on ? 'on' : ''}">Auto supply runs: ${on ? 'On' : 'Off'}</button>` + (tr.length ? `<button data-act="logmode">Runs to: ${un ? 'Units' : 'Depots'}</button>` : ''); })() : ''}${sel.some(UI.isArty) ? `<button data-act="cb" class="${sel.filter(UI.isArty).every(x => x.cbFire) ? 'on' : ''}">Counter-battery (Z)</button>` : ''}${sel.some(UI.isArty) ? `<button data-act="autoarty" class="${sel.filter(UI.isArty).every(x => x.autoArty) ? 'on' : ''}">Auto fire (J)</button>` : ''}<button data-act="stance">Cycle stance</button><button data-act="unload">Unload all</button><button data-act="stop">Stop</button></span></div><div class="grid">`;
-    for (const [n, c] of groups) h += `<span class="chip">${c}× ${n}</span>`;
-    el.innerHTML = h + '</div>';
+    // a selected group is named as one: "Group 3 · 7 units" (or the groups and loose units, if several)
+    const gids = [...new Set(sel.map(x => x.grp || 0))], whole = id => id && G.units.every(x => !x.alive || x.grp !== id || sel.includes(x));
+    const title = gids.length === 1 && whole(gids[0]) ? `Group ${gids[0]} · ${sel.length} units` : gids.every(whole) ? `Groups ${gids.sort((a, b) => a - b).join(', ')} · ${sel.length} units`
+      : gids.some(whole) ? `Group${gids.filter(whole).length > 1 ? 's' : ''} ${gids.filter(whole).sort((a, b) => a - b).join(', ')} + ${sel.filter(x => !whole(x.grp)).length} more · ${sel.length} units` : `${sel.length} units selected`;
+    const rearmers = sel.filter(x => x.side === G.player && !x.def.static && !L.isTruck(x) && x.weapons.some(w => w.max > 0));
+    let h = `<div class="ph"><b>${title}</b> <span class="dim">ammo ${Math.round(avgAmmo * 100)}%</span><span class="btns">${rearmers.length ? UI.rearmBtn(rearmers) : ''}${planes.length ? `<button data-act="cas" class="${planes.every(x => x.pl.cas) ? 'on' : ''}">Auto CAS: ${planes.every(x => x.pl.cas) ? 'On' : 'Off'}</button>` : ''}${sups.length ? `<button data-act="autosup" class="${allOn ? 'on' : ''}">Auto-resupply: ${allOn ? 'On' : 'Off'}</button>` : ''}${sel.some(L.isTruck) ? (() => { const on = sel.filter(L.isTruck).every(x => x.autoLog); const tr = sel.filter(x => L.isTruck(x) && !L.isBoat(x)), un = tr.length && tr.every(x => L.logMode(x) === 'units'); return `<button data-act="autolog" class="${on ? 'on' : ''}">Auto supply runs: ${on ? 'On' : 'Off'}</button>` + (tr.length ? `<button data-act="logmode">Runs to: ${un ? 'Units' : 'Depots'}</button>` : ''); })() : ''}${sel.some(UI.isArty) ? `<button data-act="cb" class="${sel.filter(UI.isArty).every(x => x.cbFire) ? 'on' : ''}">Counter-battery (Z)</button>` : ''}${sel.some(UI.isArty) ? `<button data-act="autoarty" class="${sel.filter(UI.isArty).every(x => x.autoArty) ? 'on' : ''}">Auto fire (J)</button>` : ''}<button data-act="stance">Cycle stance</button><button data-act="unload">Unload all</button><button data-act="stop">Stop</button></span></div><div class="grid">`;
+    for (const [n, c] of groups) h += `<span class="chip pick" data-chip="${n.replace(/"/g, '&quot;')}" title="Click: remove from the selection · Ctrl+click: select only these">${c}× ${n}</span>`;
+    h += '</div>';
+    // each unit type's weapons with their rearm toggles: folded up when the selection mixes types, open when it's all one type
+    {
+      UI.openGrp = UI.openGrp || new Set(); UI.shutGrp = UI.shutGrp || new Set();
+      const types = new Map(); for (const x of sel) if (x.side === G.player && x.weapons.length && !x.def.static && !types.has(x.def.key)) types.set(x.def.key, x);
+      for (const [k, x] of types) {
+        const open = types.size === 1 ? !UI.shutGrp.has(k) : UI.openGrp.has(k), am = sel.filter(y => y.def.key === k);
+        h += `<div class="wgh${open ? ' open' : ''}" data-wgrp="${k}" data-one="${types.size === 1 ? 1 : ''}">${open ? '▾' : '▸'} ${x.def.name} <span class="dim">×${am.length} · ammo ${Math.round(am.reduce((a, y) => a + L.ammoFrac(y), 0) / am.length * 100)}%${['flares', 'chaff'].filter(c => x.def[c]).map(c => ` · ${c} ${am.reduce((a, y) => a + Math.floor(G.cmGet(y, c)), 0)}/${x.def[c] * am.length}`).join('')}</span></div>`;
+        if (open) h += '<table class="wgt">' + x.weapons.map((s, i) => { const tot = am.reduce((a, y) => a + y.weapons[i].ammo, 0), mx = am.reduce((a, y) => a + y.weapons[i].max, 0); return UI.weaponRow(s.w, tot, mx, s.max > 0 ? UI.rtbBtn(x.side, x.def, i) : ''); }).join('') + '</table>';
+      }
+    }
+    el.innerHTML = h;
   }
 };
 UI.onPanel = function (e) {
+  // a unit type in the multi-selection: click drops it from the selection, Ctrl+click keeps only it
+  const ch = e.target.closest('[data-chip]');
+  if (ch) { e.preventDefault(); const n = ch.dataset.chip; UI.sel = UI.sel.filter(u => (u.def.name === n) === !!(e.ctrlKey || UI.keys.control)); return; }
+  const wg = e.target.closest('[data-wgrp]');
+  if (wg) { e.preventDefault(); UI.openGrp = UI.openGrp || new Set(); UI.shutGrp = UI.shutGrp || new Set(); const k = wg.dataset.wgrp, set = wg.dataset.one ? UI.shutGrp : UI.openGrp; if (set.has(k)) set.delete(k); else set.add(k); UI.panelT = 0; UI.renderPanel(); return; }
+  const rb = e.target.closest('[data-rtb]');
+  if (rb) { e.preventDefault(); const [k, i] = rb.dataset.rtb.split('|'), d = DEFS[k], m = G.rtbCfg[G.player][k], cur = m && m[+i] != null ? m[+i] : G.rtbDefault(d, +i); G.setRtb(G.player, k, +i, !cur); UI.panelT = 0; UI.renderPanel(); return; }
   const b = e.target.closest('button'); if (!b) return;
   e.preventDefault();
   const sel = UI.liveSel();
@@ -302,6 +376,9 @@ UI.onPanel = function (e) {
   if (b.dataset.act === 'depot') L.establish(sel);
   if (b.dataset.act === 'autosup') UI.toggleAutoSup(sel);
   if (b.dataset.act === 'cas') A.setCAS(sel);
+  if (b.dataset.act === 'base') A.cycleBase(sel);
+  if (b.dataset.act === 'emcon') G.toggleEmcon(sel);
+  if (b.dataset.act === 'rearmat') G.cycleRearm(sel);
   if (b.dataset.act === 'autoarty') UI.toggleAutoArty(sel);
   if (b.dataset.act === 'cb') UI.toggleCB(sel);
   if (b.dataset.act === 'bridge') UI.bridgeMode(sel);
@@ -387,6 +464,8 @@ UI.onDown = function (e) {
   const m = UI.mouse; m.x = e.clientX; m.y = e.clientY;
   if (e.button === 1 && UI.line) { e.preventDefault(); UI.line.flip = !UI.line.flip; UI.line.drag = true; return; } // middle mouse while drawing a formation: turn it round
   if (e.button === 1) { e.preventDefault(); UI.mid = { x: e.clientX, y: e.clientY, cx: G.cam.x, cy: G.cam.y }; return; }
+  // right-drag with nothing selected: a ruler, a straight line showing its length and bearing
+  if (e.button === 2 && !UI.liveSel().length && !UI.mode && !UI.placing) { const [wx, wy] = R.s2w(e.clientX, e.clientY); UI.ruler = { wx, wy }; return; }
   if (e.button === 2) { UI.startLine(e, 'normal'); return; }
   if (e.button !== 0) return;
   if (UI.mode === 'attack' || UI.mode === 'fast' || UI.mode === 'reverse') { UI.startLine(e, UI.mode); return; }
@@ -450,6 +529,7 @@ UI.areaR = a => { const [x, y] = R.s2w(UI.mouse.x, UI.mouse.y), d = Math.hypot(x
 UI.onUp = function (e) {
   const m = UI.mouse;
   if (e.button === 1) { UI.mid = null; return; }
+  if (UI.ruler && e.button === 2) { UI.ruler = null; return; }
   if (UI.line && e.button === UI.line.button) { UI.endLine(e); return; }
   if (UI.area && e.button === 0) {
     const a = UI.area; UI.area = null;
@@ -556,14 +636,14 @@ UI.modeClick = function (mx, my, shift) {
   }
   if (m === 'place') {
     const pd = DEFS[UI.placing];
-    if (pd.plane && !A.fields(G.player).length) { G.msg('Place an airfield first: planes are bought onto it'); return; }
+    if (pd.plane && !A.fields(G.player, pd).length) { G.msg(UI.noBaseMsg(pd)); return; }
     if (pd.airfield && !G.inDeploy(G.player, wx, wy, pd)) { G.msg('Place the airfield on land in your rear area (the dotted zone, which reaches off the map)'); return; }
     if (pd.tel && pd.samSys && !G.samRadarNear(G.player, pd, wx, wy)) { G.msg(`Launchers go within ${SAM_LINK / 1000} km of their battery's radar: place a ${pd.name.replace(/^.*\(|\)$/g, '')} radar first (its circle shows where)`); return; }
     if (!pd.plane && !G.inDeploy(G.player, wx, wy, pd)) { G.msg(pd.type === 'boat' && G.inDeploy(G.player, wx, wy) ? 'Boats go on the water' : pd.type === 'boat' ? 'Place boats on water inside your deployment zone' : 'Place units inside your deployment zone'); return; }
     if (!pd.plane && !G.placeOK(DEFS[UI.placing], wx, wy)) { G.msg(T.steepAt(wx, wy) >= 2 ? 'Cliffs: nothing can stand there' : 'Too steep for vehicles: place it on gentler ground'); return; }
     const k = UI.placing, bw = !!UI.borrow;
     const nu = G.buy(k, G.player, wx, wy, bw);
-    if (!nu) G.msg(bw ? (G.borrowLeft(G.player, k) <= 0 ? 'The neighbouring fronts have none left to lend' : 'Not enough points') : G.avail(G.player, k) <= 0 ? 'None left in your orbat' : 'Not enough points');
+    if (!nu) G.msg(bw ? (G.borrowLeft(G.player, k) <= 0 ? 'The neighbouring fronts have none left to lend' : G.sides[G.player].pts < G.buyCost(pd, true) ? 'Not enough points' : 'Can\'t be placed there') : G.avail(G.player, k) <= 0 ? 'None left in your orbat' : G.sides[G.player].pts < G.buyCost(pd) ? 'Not enough points' : pd.plane && !A.fields(G.player, pd).length ? UI.noBaseMsg(pd) : 'Can\'t be placed there');
     else if (bw) G.msg(`${pd.name} borrowed from a neighbouring front for ${nu.paid} pts`);
     UI.shopAfford();
     // a battery radar set down: carry straight on to placing its launchers, one click each
@@ -595,7 +675,7 @@ UI.modeClick = function (mx, my, shift) {
   } else if (m === 'fast' || m === 'reverse') G.issueMove(sel, wx, wy, m, shift);
   else if (m === 'fire' || m === 'smoke') {
     const smoke = m === 'smoke';
-    const arty = sel.filter(u => u.weapons.some(s => s.w.ind && (s.w.k === 'SMOKE') === smoke));
+    const arty = sel.filter(u => u.weapons.some(s => G.forMission(u, s, smoke)));
     if (!arty.length) G.msg(smoke ? 'No selected unit can fire smoke' : 'No selected unit has indirect fire');
     else {
       // fired onto a seen enemy (within 60 m of the click): the mission tracks it and leads it (see doWeapons)
@@ -626,8 +706,10 @@ UI.onMini = function (e, order) {
 
 // ---- keyboard ----
 UI.onKey = function (e) {
+  if (KEYS.capture(e)) return; // rebinding a key in the controls screen
   const k = e.key.toLowerCase();
   if (e.target.tagName === 'INPUT') return;
+  if (UI.helpOpen()) { if (k === 'escape' || KEYS.is('help', k)) { e.preventDefault(); UI.toggleHelp(false); } return; }
   if (typeof ORBUI !== 'undefined' && ORBUI.isOpen()) { if (e.key === 'Escape') ORBUI.close(); return; }
   if (MENU.pauseOpen()) { if (e.key === 'Escape') MENU.closePause(); return; }
   UI.keys[k] = true;
@@ -635,48 +717,41 @@ UI.onKey = function (e) {
   if (k === 'alt') { e.preventDefault(); if (!e.repeat) { UI.altDown = performance.now(); UI.altOther = false; } return; }
   if (k === 'tab') { e.preventDefault(); UI.countsT = 0; return; } // hold Tab: unit counts for both sides (see UI.drawCounts)
   if (UI.keys.alt) UI.altOther = true;
-  const sel = UI.liveSel();
-  if (k === ' ') { e.preventDefault(); if (G.phase === 'battle') G.paused = !G.paused; return; }
-  // number row: 1 slower, 2 faster
-  if ((e.code === 'Digit1' || e.code === 'Numpad1' || e.code === 'Digit2' || e.code === 'Numpad2') && !e.ctrlKey) {
-    G.speedIdx = U.clamp(G.speedIdx + (e.code.endsWith('2') ? 1 : -1), 0, G.SPEEDS.length - 1); G.paused = false;
+  const sel = UI.liveSel(), act = KEYS.act(k) || (k === 'backspace' ? 'sell' : null);
+  if (act === 'pause') { e.preventDefault(); if (G.phase === 'battle') G.paused = !G.paused; return; }
+  if ((act === 'slower' || act === 'faster') && !e.ctrlKey) {
+    G.speedIdx = U.clamp(G.speedIdx + (act === 'faster' ? 1 : -1), 0, G.SPEEDS.length - 1); G.paused = false;
     G.msg(`Speed ${G.speed()}×`);
     return;
   }
-  if (e.key === 'F1' || k === '?') { e.preventDefault(); UI.toggleHelp(); return; }
+  if (act === 'help' || k === '?') { e.preventDefault(); UI.toggleHelp(); return; }
   if (k === 'escape') {
-    if (document.getElementById('help').style.display === 'block') UI.toggleHelp(false);
-    else if (UI.mode) { UI.mode = null; UI.placing = null; UI.borrow = false; }
+    if (UI.mode) { UI.mode = null; UI.placing = null; UI.borrow = false; }
     else if (UI.sel.length || UI.inspect) { UI.sel = []; UI.inspect = null; }
     else MENU.openPause();
     return;
   }
-  if (k === 'v') { if (sel.length) UI.losTool = true; else if (!UI.cursorLos) { UI.cursorLos = true; UI.cl = null; } return; }
-  if (k === 'q') { if (!UI.cursorLos) { UI.cursorLos = true; UI.cl = null; } return; }
-  if (k === 'b') { UI.viewshed = !UI.viewshed; UI.vs = null; UI.vsT = 0; return; }
-  if (k === 'm') { UI.heightMode = !UI.heightMode; G.msg(UI.heightMode ? 'Terrain height map: on (M)' : 'Terrain height map: off'); return; }
+  if (act === 'los') { if (sel.length) UI.losTool = true; else if (!UI.cursorLos) { UI.cursorLos = true; UI.cl = null; } return; }
+  if (act === 'cursorLos') { if (!UI.cursorLos) { UI.cursorLos = true; UI.cl = null; } return; }
+  if (act === 'viewshed') { UI.viewshed = !UI.viewshed; UI.vs = null; UI.vsT = 0; return; }
+  if (act === 'heights') { UI.heightMode = !UI.heightMode; G.msg(UI.heightMode ? `Terrain height map: on (${KEYS.name(KEYS.map.heights)})` : 'Terrain height map: off'); return; }
   if (k === '+' || k === '=') { G.speedIdx = Math.min(G.SPEEDS.length - 1, G.speedIdx + 1); return; }
   if (k === '-' || k === '_') { G.speedIdx = Math.max(0, G.speedIdx - 1); return; }
-  if (k === 'c' && sel.length) { UI.centerOn(sel); return; }
-  if ((k === 'delete' || k === 'backspace') && G.phase === 'deploy') { for (const u of sel) G.sell(u); UI.sel = []; return; }
-  if (!sel.length) return;
-  if (k === 'e') UI.mode = 'attack';
-  else if (k === 'f') UI.mode = 'fast';
-  else if (k === 'p') UI.mode = 'area';
-  else if (k === 'r') UI.mode = 'reverse';
-  else if (k === 't') UI.mode = 'fire';
-  else if (k === 'y') UI.mode = 'smoke';
-  else if (k === 'u') UI.unload(sel);
-  else if (k === 'h') UI.cycleStance(sel);
-  else if (k === 'x') { for (const u of sel) if (!u.routed) { u.orders = []; u.path = null; } }
-  else if (k === 'l') UI.autoBoard(sel);
-  else if (k === 'g') UI.toggleGroup(sel);
-  else if (k === 'k') L.establish(sel);
-  else if (k === 'n') UI.toggleAutoSup(sel);
-  else if (k === 'j') UI.toggleAutoArty(sel);
-  else if (k === 'z') UI.toggleCB(sel);
-  else if (k === 'o') UI.bridgeMode(sel);
-  else if (k === 'tab') { e.preventDefault(); }
+  if (act === 'center' && sel.length) { UI.centerOn(sel); return; }
+  if (act === 'sell' && G.phase === 'deploy') { for (const u of sel) G.sell(u); UI.sel = []; return; }
+  if (!sel.length || !act) return;
+  const modes = { attack: 'attack', fast: 'fast', area: 'area', reverse: 'reverse', fire: 'fire', smoke: 'smoke' };
+  if (modes[act]) UI.mode = modes[act];
+  else if (act === 'unload') UI.unload(sel);
+  else if (act === 'stance') UI.cycleStance(sel);
+  else if (act === 'stop') { for (const u of sel) if (!u.routed) { u.orders = []; u.path = null; } }
+  else if (act === 'board') UI.autoBoard(sel);
+  else if (act === 'group') UI.toggleGroup(sel);
+  else if (act === 'depot') L.establish(sel);
+  else if (act === 'autoSup') UI.toggleAutoSup(sel);
+  else if (act === 'autoArty') UI.toggleAutoArty(sel);
+  else if (act === 'cb') UI.toggleCB(sel);
+  else if (act === 'bridge') UI.bridgeMode(sel);
 };
 UI.autoBoard = function (sel) {
   const taken = new Set();
@@ -699,9 +774,11 @@ UI.centerOn = function (units) {
   let x = 0, y = 0; for (const u of units) { x += u.x; y += u.y; }
   G.cam.x = x / units.length; G.cam.y = y / units.length;
 };
+UI.helpOpen = () => document.getElementById('help').style.display === 'block';
 UI.toggleHelp = function (force) {
   const h = document.getElementById('help');
   const show = force != null ? force : h.style.display !== 'block';
+  if (show) { KEYS.listen = null; KEYS.build(); } else KEYS.listen = null;
   h.style.display = show ? 'block' : 'none';
 };
 
@@ -848,8 +925,9 @@ UI.update = function (dt) {
   const sp = 900 / G.cam.z * dt, k = UI.keys, m = UI.mouse;
   let dx = 0, dy = 0;
   const typing = document.activeElement && document.activeElement.tagName === 'INPUT';
-  if (k['arrowleft'] || (k['a'] && !typing)) dx -= 1; if (k['arrowright'] || (k['d'] && !typing)) dx += 1;
-  if (k['arrowup'] || (k['w'] && !typing)) dy -= 1; if (k['arrowdown'] || (k['s'] && !typing)) dy += 1;
+  const kb = id => k[KEYS.map[id]] && !typing && !UI.helpOpen();
+  if (k['arrowleft'] || kb('panLeft')) dx -= 1; if (k['arrowright'] || kb('panRight')) dx += 1;
+  if (k['arrowup'] || kb('panUp')) dy -= 1; if (k['arrowdown'] || kb('panDown')) dy += 1;
   if (m.inside && document.hasFocus() && !UI.mid) {
     if (m.x >= R.W - 4) dx += 1; if (m.y <= 2) dy -= 1; if (m.y >= R.H - 3) dy += 1;
   }
@@ -902,7 +980,10 @@ UI.renderTop = function () {
     document.getElementById('tScoreB').textContent = Math.round(b.killPts);
     document.getElementById('tScoreR').textContent = Math.round(r.killPts);
     const w = G.wipeT && ['B', 'R'].find(s => G.wipeT[s] > 0);
-    document.getElementById('tGoal').textContent = w ? `${w === 'B' ? 'BLUFOR' : 'REDFOR'} wiped out in ${G.WIPE - G.wipeT[w]} s` : 'annihilation';
+    const oc = G.occT && ['B', 'R'].find(s => G.occT[s] > 0), mm = t => `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+    const mine = G.occ && G.occ[G.player], conds = mine ? `zones ${mine.zones ? '✓' : '✗'} · enemy depots ${mine.depots ? '✓' : '✗'} · ${Math.min(mine.inZone, G.OCC_N)}/${G.OCC_N} in their zone` : '';
+    document.getElementById('tGoal').textContent = w ? `${w === 'B' ? 'BLUFOR' : 'REDFOR'} wiped out in ${G.WIPE - G.wipeT[w]} s` : oc ? `${oc === 'B' ? 'BLUFOR' : 'REDFOR'} wins in ${mm(G.OCC_T - G.occT[oc])}` : conds || 'annihilation';
+    document.getElementById('tGoal').title = 'Win by wiping out every enemy unit, or by ALL of: holding every zone, destroying every enemy depot on the map, and keeping 5+ units in the enemy deployment zone for 10 minutes';
   } else if (G.mode === 'conquest') {
     document.getElementById('tScoreLbl').textContent = 'Zones';
     document.getElementById('tScoreB').textContent = T.zones.filter(z => z.owner === 'B').length;

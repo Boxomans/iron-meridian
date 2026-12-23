@@ -172,18 +172,24 @@ ORB.support = function () {
     const sup = HIST.filter(d => d.supBoat && d.era === e.id);
     const mk = (kind, name, desc, units) => { const m = ORB.NAV_META[`${kind}-${e.id}-${n.id}`];
       out.push({ id: `${kind}-${e.id}-${n.id}`, kind, name: m ? m[1] : name, nation: n.id, era: e.id, year: m ? m[0] : year, builtin: true, desc: m ? m[2] + ' ' + desc : desc, units }); };
-    const planes = HIST.filter(d => d.plane && of(d));
+    // a nation can field more than one air wing in an era (the 1950s Korean War wing and the 1960s Vietnam one): a plane
+    // with d.wings flies in the wings it lists ('era-nation-tag'), any other in its era's plain 'era-nation' wing
+    const base = e.id + '-' + n.id, wkeys = new Set();
+    for (const d of HIST) if (d.plane) for (const k of d.wings || [d.era + '-' + d.nation]) if (k === base || k.startsWith(base + '-')) wkeys.add(k);
+    for (const wk of [...wkeys].sort()) {
+    const planes = HIST.filter(d => d.plane && (d.wings || [d.era + '-' + d.nation]).includes(wk));
     if (planes.length) {
-      const aa = HIST.filter(d => d.cat === 'AA' && !d.plane && of(d)).slice(0, 1), meta = ORB.AIR_META[e.id + '-' + n.id];
-      if (meta) { out.push({ id: `air-${e.id}-${n.id}`, kind: 'air', name: meta[1], nation: n.id, era: e.id, year: meta[0], builtin: true,
+      const aa = HIST.filter(d => d.cat === 'AA' && !d.plane && !d.tel && !d.airRadar && !d.static && of(d)).slice(0, 1), meta = ORB.AIR_META[wk];
+      if (meta) { out.push({ id: `air-${wk}`, kind: 'air', name: meta[1], nation: n.id, era: e.id, year: meta[0], builtin: true,
         desc: `${meta[2]} Two of each aircraft (${planes.map(d => d.name).join(', ')}), the airfield they fly from and AA guns to guard it.`,
         units: planes.map(d => [d.key, 2]).concat([['b_airfield', 1]], aa.map(d => [d.key, 2])) }); }
       else mk('air', `${n.name} Air Wing (${e.short})`, `A squadron-strength air wing: two of each of its ${planes.length} aircraft types, the airfield they fly from and AA guns to guard it.`,
         planes.map(d => [d.key, 2]).concat([['b_airfield', 1]], aa.map(d => [d.key, 2])));
     }
-    const ships = HIST.filter(d => d.warship && of(d));
-    if (ships.length) mk('navy', `${n.name} Surface Task Force (${e.short})`, 'Destroyers screening cruisers, out in the rear water area, with supply craft. They can only be placed on water, so on dry maps they go unused.',
-      ships.map(d => [d.key, d.warship === 'DD' ? 4 : d.warship === 'CL' ? 2 : 1]).concat(sup.map(d => [d.key, 2])));
+    }
+    const ships = HIST.filter(d => d.warship && !d.cvg && of(d)); // carriers and their escorts come in their own task groups (carriers.js)
+    if (ships.length) mk('navy', `${n.name} Surface Task Force (${e.short})`, ORB.taskDesc(ships) + 'They can only be placed on water, so on dry maps they go unused.',
+      ships.map(d => [d.key, d.warship === 'DD' ? 4 : d.warship === 'CL' || d.warship === 'FF' || d.warship === 'FFG' ? 2 : 1]).concat(sup.map(d => [d.key, 2])));
     const boats = HIST.filter(d => d.type === 'boat' && !d.warship && !d.supBoat && of(d));
     if (boats.length) mk('coast', `${n.name} Coastal Patrol Flotilla (${e.short})`, 'Patrol and gun boats for rivers, lakes and coasts, with a supply craft. Placed on water only.',
       boats.map(d => [d.key, 3]).concat(sup.map(d => [d.key, 1])));
@@ -218,9 +224,9 @@ ORB.NAV_META = {
   'navy-ww1-RU': [1916, 'Baltic Fleet Mine Division (1916)', 'Novik-class destroyers, the fastest of their day, with a cruiser in support.'],
   'navy-ww1-IT': [1917, 'Regia Marina Scouting Force (Otranto, 1917)', 'Destroyers and scout cruisers contesting the Otranto Barrage.'],
   'coast-ww1-IT': [1918, 'MAS Flotilla (Premuda, 1918)', 'The motor torpedo boats that sank the Szent István.'],
-  'navy-ww2-US': [1944, 'Task Group 38.2 Screen (Leyte Gulf, 1944)', 'Fletchers screening Brooklyn and Baltimore cruisers.'],
+  'navy-ww2-US': [1944, 'Task Group 38.2 Screen (Leyte Gulf, 1944)', 'Fletchers screening Brooklyn and Baltimore cruisers, with Buckley-class destroyer escorts.'],
   'coast-ww2-US': [1943, 'Motor Torpedo Boat Squadron (Solomons, 1943)', 'Elco PT boats hunting barges and the Tokyo Express at night.'],
-  'navy-ww2-UK': [1943, 'Home Fleet Cruiser Squadron (North Cape, 1943)', 'Tribal destroyers with Town and County cruisers on Arctic convoy cover.'],
+  'navy-ww2-UK': [1943, 'Home Fleet Cruiser Squadron (North Cape, 1943)', 'Tribal destroyers with Town and County cruisers on Arctic convoy cover, and River-class frigates.'],
   'coast-ww2-UK': [1942, 'Coastal Forces ML Flotilla (St Nazaire, 1942)', 'Fairmile B motor launches of the Channel and the St Nazaire raid.'],
   'navy-ww2-SU': [1941, 'Baltic Fleet Squadron (Tallinn, 1941)', 'Gnevny-class destroyers and the cruiser Kirov.'],
   'coast-ww2-SU': [1942, 'Volga Flotilla (Stalingrad, 1942)', 'Armoured river boats with tank turrets, ferrying and firing across the Volga.'],
@@ -247,6 +253,13 @@ ORB.NAV_META = {
   'coast-cw-IQ': [1980, 'Iraqi Navy Missile Boats (Persian Gulf, 1980)', 'Osa boats at the start of the Iran–Iraq War.'],
   'coast-cw-KP': [1985, 'KPA Navy East Sea Fleet (1985)', 'Missile, torpedo and fire-support craft of the northern coast.'],
   'coast-cw-KR': [1987, 'ROKN Coastal Squadron (1987)', 'Chamsuri patrol boats, Paek Ku missile gunboats and a Dong Hae corvette.'],
+};
+// what a surface task force is made of, in words: "Destroyers screening cruisers", "Frigates", ...
+ORB.taskDesc = function (ships) {
+  const has = c => ships.some(d => d.warship === c || c === 'FF' && d.warship === 'FFG');
+  const big = has('CA') || has('CL') ? 'cruisers' : null, scr = [has('DD') && 'destroyers', has('FF') && 'frigates'].filter(Boolean);
+  const t = big ? (scr.length ? scr.join(' and ') + ' screening ' + big : big) : scr.join(' and ');
+  return t.charAt(0).toUpperCase() + t.slice(1) + ', out in the rear water area, with supply craft. ';
 };
 ORB.all = () => ORB.BUILTIN.concat(ORB.support(), ORB.auto(), ORB.custom());
 ORB.get = id => ORB.all().find(o => o.id === id) || null;

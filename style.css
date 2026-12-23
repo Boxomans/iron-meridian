@@ -32,11 +32,15 @@ kbd { background: #2a3125; border: 1px solid #4a5640; border-radius: 3px; paddin
 
 #selpanel { position: fixed; left: 260px; bottom: 10px; width: 560px; max-height: 260px; overflow: hidden; background: rgba(14,17,13,0.92);
   border: 1px solid #2c3326; border-radius: 4px; padding: 8px 10px; z-index: 5; display: none; }
-#selpanel .ph { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
-#selpanel .btns { margin-left: auto; display: flex; gap: 4px; }
+#selpanel .ph { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 4px; }
+#selpanel .ph > b, #selpanel .ph > .dim, #selpanel .ph > span:not(.btns) { white-space: nowrap; flex-shrink: 0; line-height: 27px; }
+/* the buttons stay on the title's row and wrap among themselves when there are too many */
+#selpanel .btns { margin-left: auto; flex: 1 1 0; min-width: 0; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; }
+#selpanel .btns button, #selpanel .ph button { white-space: nowrap; }
 #selpanel .row { margin: 2px 0; font-size: 12px; }
 #selpanel .grid { display: flex; flex-wrap: wrap; gap: 4px; }
 .chip { background: #232c1e; border: 1px solid #3a4732; border-radius: 3px; padding: 1px 6px; font-size: 12px; }
+.chip.pick { cursor: pointer; user-select: none; } .chip.pick:hover { background: #3a2622; border-color: #8a4436; text-decoration: line-through; text-decoration-color: #e08a70; }
 table { border-collapse: collapse; width: 100%; margin-top: 4px; font-size: 12px; }
 td { padding: 1px 6px 1px 0; border-top: 1px solid #262e21; }
 td:first-child { color: #e6ead8; }
@@ -47,10 +51,53 @@ td:first-child { color: #e6ead8; }
   padding: 5px 12px; border-radius: 3px; z-index: 4; pointer-events: none; display: none; max-width: 60vw; text-align: center; }
 #tooltip { position: fixed; z-index: 70; display: none; pointer-events: none; width: 380px; background: rgba(12,15,11,0.97); border: 1px solid #4a5a3c; border-radius: 4px; padding: 8px 10px; font-size: 12px; }
 #loading { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 18px; background: #0d0f0c; z-index: 20; }
-#help { position: fixed; left: 50%; top: 50%; transform: translate(-50%,-50%); width: min(860px, 92vw); max-height: 88vh; overflow-y: auto; z-index: 40;
-  background: rgba(12,15,11,0.97); border: 1px solid #5b6e48; border-radius: 6px; padding: 14px 22px; display: none; }
-#help h2 { margin: 0 0 6px; } #help h3 { margin: 10px 0 3px; color: #c8d6a8; font-size: 13px; } #help p { margin: 0 0 4px; }
-#help .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+/* controls screen: a dimmed backdrop with a centred box; tabs for key bindings, mouse and the game guide */
+#help { position: fixed; inset: 0; z-index: 40; display: none; background: rgba(4,6,3,0.62); backdrop-filter: blur(2px); }
+#help .helpbox { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); width: min(980px, 94vw); height: min(720px, 90vh);
+  display: flex; flex-direction: column; background: linear-gradient(180deg, #161b12 0%, #10140d 100%); border: 1px solid #5b6e48; border-radius: 8px;
+  box-shadow: 0 18px 60px rgba(0,0,0,0.6), inset 0 1px 0 rgba(200,214,168,0.06); overflow: hidden; }
+#help .hhead { display: flex; align-items: center; gap: 18px; padding: 12px 18px 0; border-bottom: 1px solid #2e3826; }
+#help .hhead h2 { margin: 0 0 10px; font-size: 17px; letter-spacing: 3px; text-transform: uppercase; color: #dfe8c8; }
+#help .htabs { display: flex; gap: 2px; align-self: flex-end; }
+#help .htabs button { background: transparent; border: 1px solid transparent; border-bottom: none; color: #9aa88a; padding: 7px 14px; border-radius: 5px 5px 0 0;
+  font-size: 13px; cursor: pointer; margin-bottom: -1px; }
+#help .htabs button:hover { color: #dfe8c8; background: rgba(91,110,72,0.15); }
+#help .htabs button.on { color: #eef4dc; background: #161b12; border-color: #2e3826; border-bottom: 1px solid #161b12; }
+#help .hclose { margin-left: auto; margin-bottom: 8px; background: transparent; border: 1px solid #3a4630; color: #b8c4a4; width: 28px; height: 28px; border-radius: 4px; cursor: pointer; font-size: 13px; }
+#help .hclose:hover { background: #5a2a22; border-color: #8a4436; color: #fff; }
+#help .hbody { flex: 1; overflow-y: auto; padding: 16px 20px 18px; scrollbar-gutter: stable; }
+#help h3 { margin: 0 0 8px; color: #c8d6a8; font-size: 11px; letter-spacing: 2px; text-transform: uppercase; font-weight: 700; }
+#help .kgrid { columns: 3 280px; column-gap: 18px; }
+#help section { background: rgba(255,255,255,0.018); border: 1px solid #262f20; border-radius: 6px; padding: 10px 12px 8px; break-inside: avoid; margin-bottom: 14px; display: inline-block; width: 100%; box-sizing: border-box; }
+#help .hbody::-webkit-scrollbar { width: 10px; }
+#help .hbody::-webkit-scrollbar-track { background: transparent; }
+#help .hbody::-webkit-scrollbar-thumb { background: #34402a; border-radius: 5px; border: 2px solid #12160f; }
+#help .hbody::-webkit-scrollbar-thumb:hover { background: #4a5a3c; }
+#help .krow { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 4px; border-radius: 4px; font-size: 13px; color: #d4dcc4; }
+#help .krow:hover { background: rgba(91,110,72,0.12); }
+#help .krow.fixed span { color: #9aa88a; }
+#help .kchip { min-width: 74px; padding: 4px 10px; background: #222a1b; border: 1px solid #4a5a3c; border-bottom-width: 2px; border-radius: 4px; color: #eef4dc;
+  font: 600 12px ui-monospace, Consolas, monospace; cursor: pointer; text-align: center; transition: background 0.12s, border-color 0.12s; }
+#help .kchip:hover { background: #2c3622; border-color: #7a9060; }
+#help .kchip.changed { border-color: #8aa86a; color: #d8f0b0; }
+#help .krow.listening .kchip { background: #4a3a14; border-color: #e0b040; color: #ffe8a0; animation: kpulse 0.9s ease-in-out infinite alternate; }
+@keyframes kpulse { from { box-shadow: 0 0 0 0 rgba(224,176,64,0.0); } to { box-shadow: 0 0 0 3px rgba(224,176,64,0.35); } }
+#help kbd { display: inline-block; padding: 1px 7px; background: #222a1b; border: 1px solid #4a5a3c; border-bottom-width: 2px; border-radius: 4px;
+  font: 600 11.5px ui-monospace, Consolas, monospace; color: #eef4dc; white-space: nowrap; }
+#help .kfoot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; padding-top: 12px; border-top: 1px solid #262f20; font-size: 12px; }
+#help .kfoot button { background: #222a1b; border: 1px solid #4a5a3c; color: #d4dcc4; padding: 6px 14px; border-radius: 4px; cursor: pointer; }
+#help .kfoot button:hover { background: #2c3622; border-color: #7a9060; }
+#help .mgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 4px 24px; }
+#help .mgrid .krow { justify-content: flex-start; padding: 6px 4px; border-bottom: 1px solid #1e251a; }
+#help .mgrid .krow kbd { min-width: 190px; text-align: center; }
+#help .guide { font-size: 13px; line-height: 1.55; color: #d4dcc4; }
+#help .guide .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+#help .guide .gflow { column-count: 2; column-gap: 36px; column-fill: balance; }
+#help .guide .gsec { display: block; width: auto; break-inside: auto; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+#help .guide .gsec h3 { break-after: avoid; } #help .guide .gsec > * { break-inside: avoid; }
+#help .guide .gsec h3 { margin-top: 0; }
+@media (max-width: 900px) { #help .guide .gflow { column-count: 1; } }
+#help .guide h3 { margin: 14px 0 5px; } #help .guide p { margin: 0 0 6px; }
 #endscreen { position: fixed; inset: 0; background: rgba(0,0,0,0.55); z-index: 18; display: none; align-items: center; justify-content: center; }
 .endbox { background: #12160f; border: 1px solid #5b6e48; border-radius: 6px; padding: 20px 34px; text-align: center; }
 .endbox h1 { margin: 0 0 8px; letter-spacing: 4px; }
@@ -229,3 +276,14 @@ button.danger { border-color: #8a4a3a; color: #f0c8bc; }
 #counts .side-r .chd { color: #ff8f7f; }
 #counts .cint { margin-top: 6px; padding-top: 4px; border-top: 1px solid rgba(255,255,255,0.08); font-size: 11px; }
 #counts b { display: inline-block; min-width: 26px; text-align: right; margin-right: 6px; color: #e8d890; }
+/* rearm toggles and the folded weapon lists of a mixed selection */
+#selpanel .rtbt { font-size: 10px; padding: 1px 6px; min-width: 58px; opacity: 0.75; }
+#selpanel .rtbt.on { opacity: 1; }
+#selpanel .wgh { cursor: pointer; padding: 4px 6px; margin-top: 4px; border-radius: 4px; background: rgba(255,255,255,0.03); user-select: none; }
+#selpanel .wgh:hover { background: rgba(255,255,255,0.07); }
+#selpanel .wgt { margin: 2px 0 4px 14px; }
+
+/* buy list sections (aircraft and boats) */
+#shopList .shsec { cursor: pointer; padding: 5px 6px 3px; margin-top: 4px; font-size: 12px; font-weight: 600; color: #cfd8c4; border-bottom: 1px solid #3a4438; user-select: none; }
+#shopList .shsec:hover { color: #fff; }
+#shopList .shsec .dim { font-weight: 400; }
