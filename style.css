@@ -5,6 +5,7 @@ canvas#view { position: fixed; inset: 0; display: block; cursor: crosshair; }
 .side-b { color: #8fc0ff; } .side-r { color: #ff9182; }
 button { background: #263021; color: #dfe6cf; border: 1px solid #47563a; padding: 3px 9px; border-radius: 3px; cursor: pointer; font: inherit; }
 button:hover { background: #33402c; }
+button:focus, button:focus-visible { outline: none; } /* no browser focus ring: it stuck to whichever button was clicked last */
 button.on { background: #5b7a3c; border-color: #8db35c; color: #fff; }
 button.primary { background: #4d7a2a; border-color: #8cc456; color: #fff; font-weight: 600; padding: 5px 14px; }
 kbd { background: #2a3125; border: 1px solid #4a5640; border-radius: 3px; padding: 0 4px; font: 11px Consolas, monospace; color: #e8eedc; }
@@ -136,8 +137,30 @@ button.big { font-size: 16px; padding: 9px 34px; letter-spacing: 2px; }
 .fcount { display: flex; align-items: center; gap: 2px; white-space: nowrap; }
 .fcount b { min-width: 20px; text-align: center; font-size: 11px; color: #e8d890; }
 .fcount button { padding: 0 4px; }
-select.fadd, #orbats select, #orbats input, #orbats textarea { background: #1b2117; color: #dfe6cf; border: 1px solid #47563a; border-radius: 3px; padding: 3px 5px; font: inherit; font-size: 12px; }
-select.fadd { width: 100%; }
+div.fadd .faddbtn, div.fadd .faddq, #orbats select, #orbats input, #orbats textarea { background: #1b2117; color: #dfe6cf; border: 1px solid #47563a; border-radius: 3px; padding: 3px 5px; font: inherit; font-size: 12px; }
+div.fadd { position: relative; }
+div.fadd .faddbtn { width: 100%; text-align: left; cursor: pointer; }
+div.fadd .faddpop { display: none; position: absolute; top: 100%; z-index: 30; margin-top: 2px; width: min(1000px, 92vw); background: #161b13; border: 1px solid #47563a; border-radius: 3px; box-shadow: 0 6px 18px rgba(0,0,0,0.6); }
+div.fadd[data-side="B"] .faddpop { left: 0; }
+div.fadd[data-side="R"] .faddpop { right: 0; }
+div.fadd.open .faddpop { display: block; }
+div.fadd .faddq { width: 100%; box-sizing: border-box; border: 0; border-bottom: 1px solid #3c4a32; border-radius: 3px 3px 0 0; }
+div.fadd .faddlist { display: grid; grid-template-columns: 1.4fr 1fr 1fr; font-size: 12px; }
+div.fadd .fcol2 { min-width: 0; border-left: 1px solid #2c3824; display: flex; flex-direction: column; }
+div.fadd .fcol2:first-child { border-left: 0; }
+div.fadd .fhd { padding: 5px 8px; font-weight: 700; font-size: 13px; color: #e8d890; border-bottom: 1px solid #2c3824; }
+div.fadd .fscroll { height: min(460px, 60vh); overflow-y: auto; padding-bottom: 6px; }
+div.fadd .fera { padding: 4px 8px; font-weight: 700; color: #d6e4b4; cursor: pointer; user-select: none; border-bottom: 1px solid #222a1c; }
+div.fadd .fera:hover { background: #222b1b; }
+div.fadd .fera .fn { color: #8d9a7c; font-weight: 400; font-size: 11px; }
+div.fadd .fcar::before { content: '▸'; display: inline-block; width: 12px; color: #8d9a7c; }
+div.fadd .fera.open .fcar::before { content: '▾'; }
+div.fadd .fbody { display: none; }
+div.fadd .fera.open + .fbody, div.fadd .fbody.show { display: block; }
+div.fadd .fgrp { padding: 4px 8px 1px 14px; font-weight: 700; color: #c4d2a6; }
+div.fadd .fnat { padding: 2px 8px 0 18px; font-size: 10px; color: #8d9a7c; text-transform: uppercase; letter-spacing: 0.5px; }
+div.fadd .fitem { padding: 2px 8px 2px 28px; color: #dfe6cf; cursor: pointer; }
+div.fadd .fitem:hover { background: #2c3824; color: #fff; }
 /* orbat screen */
 #orbats { position: fixed; inset: 0; z-index: 50; display: none; align-items: center; justify-content: center; background: rgba(8,10,7,0.86); }
 .orbbox { display: grid; grid-template-columns: 360px 1fr; gap: 18px; width: min(1280px, 96vw); height: 92vh; padding: 20px 24px; background: rgba(14,17,13,0.97); border: 1px solid #3c4a32; border-radius: 8px; }
@@ -172,7 +195,6 @@ button.danger { border-color: #8a4a3a; color: #f0c8bc; }
 .cnt input { width: 34px; text-align: center; padding: 1px 2px !important; }
 .obadd { margin-top: 18px; border-top: 1px solid #3c4a32; padding-top: 8px; }
 .obadd h3 { margin: 0 0 6px; font-size: 14px; color: #d6e4b4; }
-select.fadd option.onat { color: #a9b98f; font-weight: 700; }
 .obyear { margin: 8px 0 1px 2px; font-size: 13px; font-weight: 700; color: #d6e4b4; }
 .obnat { margin: 3px 0 1px 10px; font-size: 11px; color: #8d9a7c; text-transform: uppercase; letter-spacing: 0.5px; }
 #obList .obnat + .obitem, #obList .obnat ~ .obitem { }
@@ -198,3 +220,12 @@ select.fadd option.onat { color: #a9b98f; font-weight: 700; }
   #mWorld, #mPreview { width: 100%; height: auto; }
   .mapcol .mnote { max-width: none; }
 }
+
+/* hold Tab: unit counts */
+#counts { position: fixed; top: 60px; left: 50%; transform: translateX(-50%); z-index: 25; display: none; gap: 28px; padding: 10px 18px; background: rgba(14,17,13,0.9); border: 1px solid #47563a; border-radius: 4px; font-size: 13px; color: #dfe6cf; pointer-events: none; box-shadow: 0 6px 18px rgba(0,0,0,0.5); }
+#counts .ccol { min-width: 140px; }
+#counts .chd { font-weight: 700; margin-bottom: 4px; padding-bottom: 3px; border-bottom: 1px solid #3c4a32; }
+#counts .side-b .chd { color: #8fc3ff; }
+#counts .side-r .chd { color: #ff8f7f; }
+#counts .cint { margin-top: 6px; padding-top: 4px; border-top: 1px solid rgba(255,255,255,0.08); font-size: 11px; }
+#counts b { display: inline-block; min-width: 26px; text-align: right; margin-right: 6px; color: #e8d890; }

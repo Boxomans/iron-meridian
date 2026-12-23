@@ -345,13 +345,17 @@ WG.simplify = function (p) {
 
 // ---------------- choosing where to fight (free placement) ----------------
 // a map window: centre (cx, cy) km, size w × h km, rot 0 (sides west/east) or 90 (sides north/south)
-WG.win = (cx, cy, w, h, rot) => rot === 90 ? { x0: cx - h / 2, y0: cy - w / 2, x1: cx + h / 2, y1: cy + w / 2 } : { x0: cx - w / 2, y0: cy - h / 2, x1: cx + w / 2, y1: cy + h / 2 };
+// rotation: 0 = sides west/east, 90 = north/south, 180 / 270 = the same with the sides swapped.
+// WG.rot turns local offsets (u right, v down, km) into continent offsets; WG.unrot is the inverse
+WG.rot = (u, v, rot) => rot === 90 ? [-v, u] : rot === 180 ? [-u, -v] : rot === 270 ? [v, -u] : [u, v];
+WG.unrot = (dx, dy, rot) => rot === 90 ? [dy, -dx] : rot === 180 ? [-dx, -dy] : rot === 270 ? [-dy, dx] : [dx, dy];
+WG.win = (cx, cy, w, h, rot) => rot === 90 || rot === 270 ? { x0: cx - h / 2, y0: cy - w / 2, x1: cx + h / 2, y1: cy + w / 2 } : { x0: cx - w / 2, y0: cy - h / 2, x1: cx + w / 2, y1: cy + h / 2 };
 WG.assess = function (cx, cy, w, h, rot) {
   const n = 12;
   let sea = 0, edgeSea = 0, edgeN = 0, M = 0, H = 0, F = 0, A = 0, S = 0, land = 0;
   for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) {
     const u = (i / n - 0.5) * w, v = (j / n - 0.5) * h;
-    const X = rot === 90 ? cx - v : cx + u, Y = rot === 90 ? cy + u : cy + v;
+    const [du, dv] = WG.rot(u, v, rot), X = cx + du, Y = cy + dv;
     const s = WG.sample(X, Y);
     const edge = i <= 2 || i >= n - 2; // deployment strips
     if (edge) edgeN++;
@@ -379,28 +383,29 @@ WG.fits = function (t, a) {
 };
 WG.score = (t, a) => [1, a.sea, 1 - a.M - a.H, a.H - a.M, a.M, a.F, a.A, a.M, a.S, 1][t];
 WG.inBounds = (cx, cy, w, h, rot) => { const b = WG.win(cx, cy, w, h, rot); return b.x0 >= 1 && b.y0 >= 1 && b.x1 <= WG.SX - 1 && b.y1 <= WG.SY - 1; };
-// random spot of terrain type t for a w × h km map; returns { x, y } = centre in km (0.1 km steps)
-WG.pick = function (t, w, h, rnd) {
-  rnd = rnd || Math.random;
+// random spot of terrain type t for a w × h km map (rot 90: laid north–south); returns { x, y } = centre in km (0.1 km steps)
+WG.pick = function (t, w, h, rnd, rot) {
+  rnd = rnd || Math.random; rot = rot || 0;
+  const bw = rot === 90 ? h : w, bh = rot === 90 ? w : h; // its footprint on the continent
   const r1 = v => Math.round(v * 10) / 10;
   if (t === 9) {
     const order = WG.cities.concat(WG.towns.filter(c => c.rank === 2)).map(c => [c.rank + rnd() * 1.6, c]).sort((a, b) => a[0] - b[0]).map(e => e[1]);
     for (const c of order) for (let k = 0; k < 12; k++) {
-      const cx = r1(c.x + (k ? (rnd() - 0.5) * w * 0.4 : 0)), cy = r1(c.y + (k ? (rnd() - 0.5) * h * 0.4 : 0));
-      if (WG.inBounds(cx, cy, w, h, 0) && WG.okSea(WG.assess(cx, cy, w, h, 0))) return { x: cx, y: cy, ok: true };
+      const cx = r1(c.x + (k ? (rnd() - 0.5) * bw * 0.4 : 0)), cy = r1(c.y + (k ? (rnd() - 0.5) * bh * 0.4 : 0));
+      if (WG.inBounds(cx, cy, w, h, rot) && WG.okSea(WG.assess(cx, cy, w, h, rot))) return { x: cx, y: cy, ok: true };
     }
   }
   let best = null, bs = -Infinity;
   for (let k = 0; k < 4000; k++) {
-    const cx = r1(w / 2 + 1 + rnd() * (WG.SX - w - 2)), cy = r1(h / 2 + 1 + rnd() * (WG.SY - h - 2));
-    const a = WG.assess(cx, cy, w, h, 0);
+    const cx = r1(bw / 2 + 1 + rnd() * (WG.SX - bw - 2)), cy = r1(bh / 2 + 1 + rnd() * (WG.SY - bh - 2));
+    const a = WG.assess(cx, cy, w, h, rot);
     if (WG.fits(t, a)) return { x: cx, y: cy, ok: true };
     if (WG.okSea(a)) { const sc = WG.score(t, a); if (sc > bs) { bs = sc; best = { x: cx, y: cy, ok: false }; } }
   }
   return best || { x: 300, y: 300, ok: false };
 };
 WG.valid = (cx, cy, w, h, rot) => WG.inBounds(cx, cy, w, h, rot || 0) && WG.okSea(WG.assess(cx, cy, w, h, rot || 0));
-WG.placeable = (cx, cy, w, h) => WG.inBounds(cx, cy, w, h, 0) && WG.assess(cx, cy, w, h, 0).sea < 0.97; // manual picks: anywhere with some land
+WG.placeable = (cx, cy, w, h, rot) => WG.inBounds(cx, cy, w, h, rot || 0) && WG.assess(cx, cy, w, h, rot || 0).sea < 0.97; // manual picks: anywhere with some land
 
 // lake outline: the coarse lake cells, warped so they are not square (battle maps use the same test)
 WG.lakeCell = function (X, Y) {
@@ -450,14 +455,29 @@ WG.image = function () {
     d[o] *= s; d[o + 1] *= s; d[o + 2] *= s;
   }
   ctx.putImageData(img, 0, 0);
-  // rivers
-  ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = 'rgb(70,110,145)';
-  for (const rv of WG.rivers) {
-    const p = WG.smooth(rv);
-    for (let i = 1; i < p.length; i++) {
-      ctx.lineWidth = U.clamp(Math.sqrt(p[i].q) / 11, 0.5, 2.6);
-      ctx.beginPath(); ctx.moveTo(p[i - 1].x, p[i - 1].y); ctx.lineTo(p[i].x, p[i].y); ctx.stroke();
-    }
-  }
+  // rivers are not baked in: at 1 px per km they came out 1-3 km wide once zoomed. The menu draws them as lines
   return (WG.img = cv);
+};
+// a sharp picture of one window (km) of the continent at PW × PH pixels, from the full-detail fields rather than the
+// 2 km grid the overview image uses: drawn over the overview when the menu map is zoomed in
+WG.detailImage = function (x0, y0, x1, y1, PW, PH) {
+  const cv = document.createElement('canvas'); cv.width = PW; cv.height = PH;
+  const ctx = cv.getContext('2d'), img = ctx.createImageData(PW, PH), d = img.data, hh = new Float32Array(PW * PH);
+  const px = (x1 - x0) / PW, py = (y1 - y0) / PH;
+  for (let j = 0; j < PH; j++) for (let i = 0; i < PW; i++) {
+    const X = x0 + (i + 0.5) * px, Y = y0 + (j + 0.5) * py, s = WG.sample(X, Y);
+    const v = WG.d2(X / 6, Y / 6, 2, 0.5) * 0.8 + WG.d2(X * 1.3, Y * 1.3, 2, 0.5) * 0.2;
+    const k = j * PW + i, o = k * 4;
+    hh[k] = WG.heightOf(s, 0.35 + v * 0.3);
+    let [r, g, b] = WG.color(s, v);
+    if (s.L >= 0 && WG.isLake(X, Y)) { r = 70; g = 110; b = 140; }
+    d[o] = r; d[o + 1] = g; d[o + 2] = b; d[o + 3] = 255;
+  }
+  const sh = 9 / Math.max(px, 0.05);
+  for (let j = 1; j < PH; j++) for (let i = 1; i < PW; i++) {
+    const k = j * PW + i, o = k * 4, s = U.clamp(1 + (hh[k] - hh[k - 1 - PW]) / 1000 * sh, 0.6, 1.35);
+    d[o] *= s; d[o + 1] *= s; d[o + 2] *= s;
+  }
+  ctx.putImageData(img, 0, 0);
+  return cv;
 };

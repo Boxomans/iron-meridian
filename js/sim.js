@@ -1,7 +1,7 @@
 'use strict';
 // ---------- simulation ----------
 const G = {
-  units: [], projectiles: [], effects: [], smokes: [], wrecks: [], msgs: [], bridges: [],
+  units: [], projectiles: [], effects: [], smokes: [], wrecks: [], msgs: [], bridges: [], ruins: [],
   time: 0, phase: 'deploy', player: 'B', paused: false, nextId: 1,
   SPEEDS: [1, 2, 4, 8, 16, 32, 64], speedIdx: 0,
   sides: {
@@ -12,8 +12,49 @@ const G = {
   cam: { x: 900, y: 2000, z: 0.25 },
 };
 G.enemy = s => s === 'B' ? 'R' : 'B';
+// ---- free starting kit: two rear depots (which never run dry) and three of the side's cheapest air defence, placed
+// anywhere in the deployment zone for nothing; whatever is still unplaced when the battle starts is set down for you
+G.EARLY_ERAS = new Set(['nap', 'mid', 'col']);
+G.REAR_N = 2; G.FREE_AA_N = 3;
+// combat engineers (every era's unit files are loaded by now): the only units that can rebuild a destroyed depot
+for (const d of Object.values(DEFS)) if (d.type === 'inf' && /engineer|sap+er|pionier|pioneer|sapeur|génie|genie/i.test(d.name)) d.eng = true;
+G.freeAA = side => {
+  const l = (G.rosterDefs ? G.rosterDefs(side) : []).filter(d => d.cat === 'AA' && !d.static && !d.airfield && d.type !== 'boat' && d.buy !== false);
+  return l.sort((a, b) => G.totalCost(a) - G.totalCost(b))[0] || null;
+};
+G.freeLeft = (side, k) => { G.free = G.free || {}; if (!G.free[side]) G.free[side] = { rear: G.REAR_N, aa: G.freeAA(side) ? G.FREE_AA_N : 0 }; return G.free[side][k]; };
+G.placeFree = function (side, k, x, y) {
+  if (G.freeLeft(side, k) <= 0) return null;
+  let u;
+  if (k === 'rear') { u = G.spawn('b_depot', side, x, y); u.rear = true; u.supply = u.def.supply; u.heading = G.west(side) ? 0 : Math.PI; }
+  else { const d = G.freeAA(side); if (!d) return null; u = G.spawn(d.key, side, x, y); u.paid = 0; u.free = true; }
+  G.free[side][k]--;
+  return u;
+};
+// set down whatever free kit is left: rear depots well back in the zone, the air defence near them
+G.autoFree = function (side) {
+  const z = G.deployZone(side), back = G.west(side) ? z.x0 + 220 : z.x1 - 220, dir = G.west(side) ? 1 : -1;
+  const spot = (x0, y0, def) => {
+    for (let r = 0; r < 700; r += 40) for (let a = 0; a < 12; a++) {
+      const x = U.clamp(x0 + Math.cos(a / 12 * Math.PI * 2) * r, z.x0 + 30, z.x1 - 30), y = U.clamp(y0 + Math.sin(a / 12 * Math.PI * 2) * r, 60, T.WY - 60);
+      if (G.inDeploy(side, x, y, def) && G.placeOK(def, x, y) && !G.units.some(u => u.alive && U.dist(u.x, u.y, x, y) < 40)) return { x, y };
+    }
+    return null;
+  };
+  const rears = () => G.units.filter(u => u.alive && u.side === side && u.rear);
+  for (let i = 0; G.freeLeft(side, 'rear') > 0 && i < 4; i++) {
+    const p = spot(back, T.WY * (rears().length % 2 ? 0.7 : 0.3), DEFS.b_depot); if (p) G.placeFree(side, 'rear', p.x, p.y);
+  }
+  const aa = G.freeAA(side);
+  for (let i = 0; aa && G.freeLeft(side, 'aa') > 0 && i < 6; i++) {
+    const r = rears(), at = r.length ? r[i % r.length] : { x: back, y: T.WY / 2 };
+    const p = spot(at.x + dir * (150 + i * 40), at.y + (i % 2 ? 120 : -120), aa); if (p) G.placeFree(side, 'aa', p.x, p.y); else break;
+  }
+};
 G.speed = () => G.SPEEDS[G.speedIdx];
-G.deployZone = s => s === 'B' ? { x0: 0, x1: 800, y0: 0, y1: T.WY } : { x0: T.WX - 800, x1: T.WX, y0: 0, y1: T.WY };
+// G.swap (Swap sides in the menu): BLUFOR deploys at the east end and REDFOR at the west. G.west(s): side s starts at x = 0
+G.west = s => (s === 'B') !== !!G.swap;
+G.deployZone = s => G.west(s) ? { x0: 0, x1: 800, y0: 0, y1: T.WY } : { x0: T.WX - 800, x1: T.WX, y0: 0, y1: T.WY };
 G.placeOK = (def, x, y) => def.type === 'heli' || (def.type === 'boat' ? T.typeAt(x, y) === T.WATER : T.steepAt(x, y) < Path.steepLimit(def.transport ? DEFS[def.transport].move : def.move));
 // inside a side's deployment zone, on ground the unit can be placed on (water for boats, land for everyone else)
 G.inDeploy = (s, x, y, def) => { const z = G.deployZone(s); return x >= z.x0 && x <= z.x1 && y >= z.y0 && y <= z.y1 && (T.typeAt(x, y) === T.WATER) === (!!def && def.type === 'boat'); };
@@ -36,11 +77,26 @@ G.bridgeSnap = function (wx, wy, ang) {
   const C = T.CELL;
   return Math.abs(Math.cos(ang)) > 0.5 ? { x: Math.round(wx / C) * C, y: Math.floor(wy / C) * C + C / 2 } : { x: Math.floor(wx / C) * C + C / 2, y: Math.round(wy / C) * C };
 };
+// a bridge layer with no bridges left drives back to the nearest rear depot (or its own back edge) and leaves the field
+G.withdraw = function (u) {
+  u.withdraw = true;
+  const r = L.nearestRear(u, 0);
+  const t = r ? { x: r.x, y: r.y } : { x: G.west(u.side) ? 40 : T.WX - 40, y: U.clamp(u.y, 40, T.WY - 40) };
+  u.withdrawTo = t; u.orders = [{ t: 'move', x: t.x, y: t.y, mode: 'fast' }]; u.path = null;
+};
+G.withdrawTick = function () {
+  for (const u of G.units) {
+    if (!u.alive || !u.withdraw || u.mountedIn) continue;
+    const t = u.withdrawTo;
+    if (U.dist(u.x, u.y, t.x, t.y) < 120) { u.alive = false; u.gone = true; if (u.side === G.player) G.msg(u.def.name + ' has gone back to the rear'); continue; }
+    if (!u.orders.length) u.orders = [{ t: 'move', x: t.x, y: t.y, mode: 'fast' }]; // keeps going back unless told otherwise
+  }
+};
 G.layBridge = function (x, y, ang, by) {
   const box = T.layBridge(x, y, ang);
   Path.patch(box.x0, box.y0, box.x1, box.y1);
   G.bridges.push({ x, y, ang, len: T.BRIDGE_L, w: T.BRIDGE_W, side: by ? by.side : null, baked: T.bakeBridge(x, y, ang) });
-  if (by) { by.bridges--; if (by.side === G.player) G.msg(by.def.name + ': bridge laid'); }
+  if (by) { by.bridges--; if (by.side === G.player) G.msg(by.def.name + ': bridge laid' + (by.bridges <= 0 ? ', all bridges used: heading back to the rear' : '')); if (by.bridges <= 0) G.withdraw(by); }
   // routes planned before the bridge existed: plan again so units can use it
   for (const u of G.units) if (u.alive && u.path && !u.isHeli && u.def.move !== 'boat') u.path = null;
 };
@@ -179,7 +235,10 @@ G.issueMove = function (units, x, y, mode, queue) {
 // formation shapes for a dragged order. Line / Arc / Wedge use the drag as the front; Circle and the two
 // Scatter shapes use the press point as the centre and the drag length as the radius.
 G.SHAPES = ['Line', 'Arc', 'Wedge', 'Circle', 'Scatter (circle)', 'Scatter (square)'];
-G.lineSlots = function (units, x0, y0, x1, y1, shape, seed) {
+// flip (middle mouse while dragging) inverts the shape: an arc or wedge bends back (a crescent or V opening towards the
+// enemy, each unit in an arc facing in towards its middle) while still facing forward; a line turns round; a circle
+// faces inward; a scatter faces back along the drag
+G.lineSlots = function (units, x0, y0, x1, y1, shape, seed, flip) {
   shape = shape || 0;
   const n = units.length, len = Math.hypot(x1 - x0, y1 - y0) || 1;
   const dx = (x1 - x0) / len, dy = (y1 - y0) / len;
@@ -191,16 +250,17 @@ G.lineSlots = function (units, x0, y0, x1, y1, shape, seed) {
     // facing: the front's normal that points away from the units
     let nx = -dy, ny = dx;
     if (((x0 + x1) / 2 - cx) * nx + ((y0 + y1) / 2 - cy) * ny < 0) { nx = -nx; ny = -ny; }
+    if (flip && shape === 0) { nx = -nx; ny = -ny; }
     face = Math.atan2(ny, nx);
     const mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
     if (shape === 0 || n === 1) for (let i = 0; i < n; i++) { const t = n > 1 ? i / (n - 1) : 0.5; pts.push({ x: x0 + (x1 - x0) * t, y: y0 + (y1 - y0) * t, face }); }
     else if (shape === 1) { // arc bulging forward; each unit faces out from the arc's centre
-      const h = len * 0.25, R = (len * len / 4 + h * h) / (2 * h), ox = mx - nx * (R - h), oy = my - ny * (R - h);
+      const bs = flip ? -1 : 1, h = len * 0.25, R = (len * len / 4 + h * h) / (2 * h), ox = mx - bs * nx * (R - h), oy = my - bs * ny * (R - h);
       const a0 = Math.atan2(y0 - oy, x0 - ox); let da = Math.atan2(y1 - oy, x1 - ox) - a0;
       while (da > Math.PI) da -= Math.PI * 2; while (da < -Math.PI) da += Math.PI * 2;
-      for (let i = 0; i < n; i++) { const a = a0 + da * i / (n - 1); pts.push({ x: ox + Math.cos(a) * R, y: oy + Math.sin(a) * R, face: a }); }
+      for (let i = 0; i < n; i++) { const a = a0 + da * i / (n - 1); pts.push({ x: ox + Math.cos(a) * R, y: oy + Math.sin(a) * R, face: flip ? a + Math.PI : a }); }
     } else { // wedge: point forward at the middle
-      const ax = mx + nx * len * 0.3, ay = my + ny * len * 0.3, l1 = Math.hypot(ax - x0, ay - y0), tot = l1 * 2;
+      const ax = mx + (flip ? -1 : 1) * nx * len * 0.3, ay = my + (flip ? -1 : 1) * ny * len * 0.3, l1 = Math.hypot(ax - x0, ay - y0), tot = l1 * 2;
       for (let i = 0; i < n; i++) {
         const d = tot * i / (n - 1);
         pts.push(d <= l1 ? { x: x0 + (ax - x0) * d / l1, y: y0 + (ay - y0) * d / l1, face } : { x: ax + (x1 - ax) * (d - l1) / l1, y: ay + (y1 - ay) * (d - l1) / l1, face });
@@ -225,6 +285,7 @@ G.lineSlots = function (units, x0, y0, x1, y1, shape, seed) {
       for (const [u, v] of loc) pts.push({ x: x0 + u, y: y0 + v, face });
     }
   }
+  if (flip && shape >= 3) { face += Math.PI; for (const p of pts) p.face += Math.PI; }
   // assign units to points: line-like shapes keep their left-to-right order, the rest go nearest-first
   let slots;
   if (shape <= 2) {
@@ -237,11 +298,20 @@ G.lineSlots = function (units, x0, y0, x1, y1, shape, seed) {
   }
   return { face, slots, pts };
 };
-G.issueLine = function (units, x0, y0, x1, y1, mode, queue, shape, seed) {
+// Ctrl while ordering: the formation keeps its place but faces faceTo (an angle) instead; all-round defence turns whole
+G.faceSlots = function (r, faceTo) {
+  if (faceTo == null) return r;
+  const d = faceTo - r.face;
+  for (const s of r.slots) s.face = r.pts.length && s.face !== r.face ? s.face + d : faceTo;
+  for (const p of r.pts) p.face = p.face !== r.face ? p.face + d : faceTo;
+  r.face = faceTo;
+  return r;
+};
+G.issueLine = function (units, x0, y0, x1, y1, mode, queue, shape, seed, flip, faceTo) {
   units = units.filter(u => !u.routed && !u.mountedIn && !u.def.static);
   if (!units.length) return;
   G.setGrpSpot(units, (x0 + x1) / 2, (y0 + y1) / 2);
-  const { slots } = G.lineSlots(units, x0, y0, x1, y1, shape, seed);
+  const { slots } = G.faceSlots(G.lineSlots(units, x0, y0, x1, y1, shape, seed, flip), faceTo);
   const caps = {};
   for (const u of units) if (u.grp) caps[u.grp] = Math.min(caps[u.grp] || Infinity, u.def.speed);
   const mx = shape >= 3 ? x0 : (x0 + x1) / 2, my = shape >= 3 ? y0 : (y0 + y1) / 2;
@@ -266,13 +336,16 @@ G.issueLine = function (units, x0, y0, x1, y1, mode, queue, shape, seed) {
 class Unit {
   constructor(def, side, x, y) {
     this.id = G.nextId++; this.def = def; this.side = side; this.x = x; this.y = y;
-    this.heading = side === 'B' ? 0 : Math.PI;
+    this.heading = G.west(side) ? 0 : Math.PI;
     this.hp = def.hp; this.supp = 0; this.routed = false; this.alive = true;
     this.speedNow = 0; this.alt = def.balloon ? def.alt : def.type === 'heli' && !def.plane ? 45 : 0;
     if (def.plane) this.pl = { state: 'park', fuel: def.fuel, field: null, station: null, tg: null };
     this.weapons = def.weapons.map(([k, am]) => {
       const w = W[k]; if (!w) throw new Error('Unknown weapon ' + k);
-      const a = am != null ? am : w.am;
+      // 19th-century armies hardly needed resupply in a single battle: their rate of fire was low against the rounds a
+      // man carried and the caissons that followed the guns, so muskets and rifles get four times the load, guns double
+      const early = G.EARLY_ERAS.has(def.era) && w.am < 999 ? (w.ind ? 2 : 4) : 1;
+      const a = Math.round((am != null ? am : w.am) * early);
       return { w, ammo: a, max: a, cool: Math.random(), target: null, salvo: 0, retT: Math.random() * 0.5, losT: -9, losOK: false };
     });
     this.orders = []; this.path = null; this.pathIdx = 0; this.pathGoal = null; this.pathMode = null; this.repathT = 0;
@@ -280,7 +353,7 @@ class Unit {
     this.firedT = 0; this.lastHitT = 99;
     this.visible = { B: side === 'B', R: side === 'R', S: true }; this.lastSeen = { B: null, R: null }; this.grace = { B: 0, R: 0 }; // visible.S: the spectator sees everything
     this.passenger = null; this.mountedIn = null; this.supply = def.supply || 0; this.bridges = def.bridge || 0;
-    this.autoSup = false; this.autoLog = def.supply > 0 && !def.depot; this.stillT = 0;
+    this.autoSup = false; this.autoLog = def.supply > 0 && !def.depot && side !== G.player; this.stillT = 0; // supply runs: the player switches them on per truck, the AI always runs them
     this.forced = null; this.fireMission = null; this.ai = null; this.atkLos = false; this.atkLosT = -9;
   }
   get isInf() { return this.def.type === 'inf'; }
@@ -310,7 +383,7 @@ class Unit {
       this.routed = true;
       this.rallyHome = this.dodgeHome || (this.post ? { ...this.post } : { x: this.x, y: this.y, face: this.faceDir != null ? this.faceDir : this.heading });
       this.dodgeHome = null;
-      this.orders = [{ t: 'move', x: U.clamp(this.x + (this.side === 'B' ? -250 : 250), 150, T.WX - 150), y: this.y, mode: 'fast', rout: true }];
+      this.orders = [{ t: 'move', x: U.clamp(this.x + (G.west(this.side) ? -250 : 250), 150, T.WX - 150), y: this.y, mode: 'fast', rout: true }];
       this.path = null;
       if (this.side === G.player) G.msg(this.def.name + ' is routing!', this.side);
     } else if (this.routed && this.supp < 45) {
@@ -674,9 +747,20 @@ class Unit {
       if (w.ind) {
         const fm = this.fireMission;
         if (!fm || (w.k === 'SMOKE') !== !!fm.smoke || moving || s.cool > 0) continue;
-        const d = U.dist(this.x, this.y, fm.x, fm.y);
+        // a mission on a unit: while it is seen, aim where it will be when the rounds land (its course and speed over
+        // the shells' flight time, judged with some error by the observer); out of sight, the last aim point stands
+        let ax = fm.x, ay = fm.y;
+        const tg = fm.tg;
+        if (tg && tg.alive && !tg.mountedIn && tg.visible[this.side]) {
+          const d0 = U.dist(this.x, this.y, tg.x, tg.y), tof = 2.5 + d0 / 350, v = tg.speedNow || 0;
+          const lead = v > 0.3 ? tof * v * (0.75 + Math.random() * 0.5) : 0;
+          const back = tg.orders[0] && tg.orders[0].mode === 'reverse' ? -1 : 1; // backing up: moving against its heading
+          ax = tg.x + Math.cos(tg.heading) * lead * back; ay = tg.y + Math.sin(tg.heading) * lead * back;
+          fm.x = tg.x; fm.y = tg.y; // the mission follows it
+        }
+        const d = U.dist(this.x, this.y, ax, ay);
         if (d > w.rg || d < (w.mn || 0)) continue;
-        G.fireShell(this, s, fm.x, fm.y, d);
+        G.fireShell(this, s, ax, ay, d);
         s.ammo--; s.salvo++; this.firedT = 4;
         if (s.salvo >= (w.sal || 1)) { s.salvo = 0; s.heat = (s.heat || 0) + 1; s.cool = w.burst && s.heat > w.burst ? w.rs : w.rt; fm.done = (fm.done || 0) + 1; }
         else s.cool = w.si || 0.3;
@@ -736,7 +820,18 @@ G.uname = function (u) {
 };
 G.canSabotage = u => u.isInf && !u.mountedIn && !u.def.static && u.def.speed > 0 && !u.weapons.some(s => s.w.ind) && !u.def.supply;
 G.isMG = w => w._mg != null ? w._mg : (w._mg = (w.k === 'SA' || (w.k === 'KE' && (w.ap || 0) <= 1)) && w.rt <= 1.2 && w.rg >= 600 && !w.ms);
-G.AA_K = 0.35; // see the aircraft rule at the end
+// calibrated to WW2 experience: light flak fired thousands of rounds per aircraft brought down (about 1 kill per 3,000
+// bursts from a lone 20 mm gun here, ~20,000 rounds for quad .50s). Guns sited together cover each other and catch a
+// plane jinking away from one in another's sights, so a battery of 2-3 within G.AA_MASS_R hits a little more per round
+G.AA_K = 0.014;
+G.AA_MASS_R = 300; G.AA_MASS = [1, 1.5, 2];
+G.aaMass = function (sh) {
+  if (sh.def.cat !== 'AA') return G.AA_MASS[0];
+  if (sh._aaMT > G.time - 1 && sh._aaMT <= G.time) return sh._aaM;
+  let n = 0;
+  for (const o of G.units) if (o.alive && o.side === sh.side && o.def.cat === 'AA' && !o.mountedIn && !o.isHeli && U.dist(o.x, o.y, sh.x, sh.y) < G.AA_MASS_R) n++;
+  sh._aaMT = G.time; return (sh._aaM = G.AA_MASS[Math.min(3, Math.max(1, n)) - 1]);
+}; // see the aircraft rule at the end
 G.hitChance = function (sh, w, tg, d, moving) {
   const r = tg.airborne ? w.rh : w.rg;
   let p = w.acc * (moving ? (w.mov || 0) : 1);
@@ -751,8 +846,9 @@ G.hitChance = function (sh, w, tg, d, moving) {
   if (tg.def.plane && !w.ms && G.time >= 0) {
     const v = tg.speedNow || tg.def.speed / 3.6, a = Math.atan2(sh.y - tg.y, sh.x - tg.x);
     const cross = v * Math.abs(Math.sin(U.angDiff(tg.heading, a))) + v * 0.15;
-    p *= G.AA_K * U.clamp(60 / Math.max(20, cross), 0.12, 2);
-    return U.clamp(p, 0.002, 0.6);
+    p *= G.AA_K * U.clamp(60 / Math.max(20, cross), 0.12, 2) * G.aaMass(sh);
+    if (w.rt >= 3) p *= 0.15; // heavy flak (88s and the like), made for bombers high up, can hardly track a low fast plane
+    return U.clamp(p, 0.00003, 0.6);
   }
   return U.clamp(p, 0.03, 0.95);
 };
@@ -912,6 +1008,8 @@ G.radarDetect = function (sh) {
 G.kill = function (u, bySide) {
   if (!u.alive) return;
   u.alive = false; u.hp = 0;
+  // a destroyed depot leaves its ruins: combat engineers can rebuild it (L.ORDERS.repair)
+  if (u.def.depot) G.ruins.push({ side: u.side, x: u.x, y: u.y, heading: u.heading, rear: !!u.rear, rep: 0 });
   const cost = u.def.cost;
   if (bySide && bySide !== u.side) G.sides[bySide].killPts += cost;
   G.sides[u.side].lossPts += cost;
@@ -994,6 +1092,11 @@ G.updateVisibility = function (dt) {
         }
         if (near.length > 1) near.sort((a, b) => a[0] - b[0]);
         for (let i = 0; i < near.length && i < 8; i++) { const o = near[i][1]; if (test(o)) { seen = true; (e.spotter = e.spotter || {})[S] = o; break; } }
+      }
+      // air-search radars of SAM batteries see aircraft far beyond eyes, where the radar has a line to them
+      if (!seen && e.airborne) for (const r of G.samRadars ? G.samRadars(S) : []) {
+        const dx = r.x - e.x, dy = r.y - e.y;
+        if (dx * dx + dy * dy + (e.alt || 0) ** 2 <= r.def.airRadar * r.def.airRadar && LOS.between(r, e)) { seen = true; break; }
       }
       if (seen) { e.grace[S] = 0.6; e.lastSeen[S] = { x: e.x, y: e.y, t: G.time }; e.visible[S] = true; if (A.fixedAA(e)) (e.known = e.known || {})[S] = { x: e.x, y: e.y }; }
       else { e.grace[S] -= dt; e.visible[S] = e.grace[S] > 0; }
@@ -1137,7 +1240,7 @@ G.step = function (dt) {
   G.secT -= dt;
   if (G.secT <= 0) {
     G.secT = 1;
-    G.economy(); G.supplyTick(); L.depotTick(); L.fieldTick(); L.sabotageTick(); L.fleetTick(); if (Path.danger) Path.decayDanger(1);
+    G.economy(); G.supplyTick(); G.withdrawTick(); L.depotTick(); L.fieldTick(); L.sabotageTick(); L.fleetTick(); if (Path.danger) Path.decayDanger(1);
     G.units = G.units.filter(u => u.alive);
     G.checkEnd();
   }
@@ -1189,6 +1292,7 @@ G.startBattle = function () {
   if (G.phase !== 'deploy') return;
   if (!G.spectate && !G.units.some(u => u.side === G.player && u.def.cmd)) G.msg('Tip: you have no command unit — you will not be able to capture zones.');
   AI.deployAll();
+  for (const s of ['B', 'R']) G.autoFree(s);
   G.phase = 'battle';
   G.updateVisibility(1);
   G.msg('Battle started. Capture zones with command units.');

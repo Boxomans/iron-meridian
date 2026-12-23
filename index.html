@@ -62,8 +62,9 @@
     <kbd>T</kbd> artillery fire mission · <kbd>Y</kbd> smoke mission<br>
     <kbd>U</kbd> unload · <kbd>L</kbd> board nearest transport · <kbd>H</kbd> stance (fire at will → return fire → hold fire)<br>
     <kbd>X</kbd> stop · <kbd>Shift</kbd>+order = queue<br>
+    <kbd>Ctrl</kbd>+right-drag: go to the point and face the way you drag · hold <kbd>Ctrl</kbd> while drawing a formation: it stays put and the mouse sets which way it faces<br>
     <kbd>Del</kbd> sell unit (deployment only)</p>
-    <p><b>Firing line:</b> hold right-click (or left-click with E / F / R) and drag to spread the selection along a line; they face away from where they came from. <b>Scroll while dragging</b> to change the shape: Line, Arc, Wedge, Circle (all-round, facing out), or Scatter in a circle or square (press = centre, drag = radius). The shape is remembered for the next drag.</p>
+    <p><b>Firing line:</b> hold right-click (or left-click with E / F / R) and drag to spread the selection along a line; they face away from where they came from. <b>Middle-click while dragging</b> to invert it (face the other way; arcs and wedges bend back). <b>Scroll while dragging</b> to change the shape: Line, Arc, Wedge, Circle (all-round, facing out), or Scatter in a circle or square (press = centre, drag = radius). The shape is remembered for the next drag.</p>
     <p><b>Ground:</b> sand, snow and marsh slow everything off the roads (wheels most, then tracks, then infantry); the unit panel shows the ground a unit stands on.</p>
     <h3>Logistics</h3>
     <p>Blue bar = ammo, gold bar = supply stock · <kbd>K</kbd> depot truck: establish supply depot<br>
@@ -77,6 +78,7 @@
     <b>Rivers</b>: away from bridges, only swimmers can cross, after preparing at the bank: 1 minute for vehicles built to swim (BTRs, BRDM-2s, Luchs); 3 minutes for those that need preparing (BMPs, BMD-2, M113 family, M163, MT-LB family, 2S1, Osa, Bradleys) and for infantry. Everything else uses bridges. Lakes and the sea can't be crossed.<br>
     The enemy remembers where it has been losing units: routes through a chokepoint that is being torn apart get avoided if there is another way round (fades after a few minutes).<br>
     <kbd>Alt</kbd> hold to peek, or tap to toggle on/off: show the units inside collapsed groups at their real positions, half transparent<br>
+    <kbd>Tab</kbd> hold: how many units each side has, by kind (the enemy's are intelligence estimates: close or far off depending on the battle's intelligence confidence)<br>
     Group icons sit at the group's assigned line; a red triangle on the left means units are off station (count shown), also on helicopters away rearming.<br>
     Range rings around selected units: <span style="color:#ff6050">red</span> anti-tank · <span style="color:#f0e070">yellow</span> guns / machine guns · <span style="color:#a6e07a">green</span> small arms · <span style="color:#ffaa33">orange</span> HE and indirect fire · <span style="color:#5fd0ff">blue dashed</span> anti-air · faint dotted white = spotting range (optics). The unit panel colours each weapon's range to match.<br>
     <kbd>Z</kbd> artillery counter-battery fire: answers enemy guns your counter-battery radar has located (every nation has one: Firefinder, Cymbeline, Zoopark, ARK-1 Rys; in the ART tab), ahead of any other fire mission<br>
@@ -88,7 +90,7 @@
     Aircraft (WW1 orbats bring them): when either side has planes or helicopters, the battle gains a wide airspace around the map, drawn from the land beyond it. Place an <b>airfield</b> in your rear area (the dotted zone, which reaches far off the map); air defence and helicopters can go there too. Planes are bought onto the airfield; give one a move order and it takes off, flies there and circles, attacking enemy aircraft that come near, and bombing nearby ground targets if it carries bombs. Right-click an enemy to send it after that target. Planes burn fuel: when low on fuel or ammunition, or badly hit, they fly home, land, and take off again once refuelled and rearmed (about a minute). Fixed guns only fire where the nose points; bombs drop as the target passes under. Rifles can't hurt an airfield: it takes explosives, shelling, bombs or 120 s of sabotage.<br>
     1800s eras: cavalry, spearmen and warriors charge any enemy they see close by when idle or attack-moving (the AI's charge from any advance), and a charge that reaches its target shakes it hard. Horsemen and fast warriors ride down units that break. Muskets fire slow, heavy volleys; field guns fire round shot and short-range canister.</p>
     <h3>Intel</h3>
-    <p>Hold <kbd>V</kbd>: line-of-sight tool from selected unit to cursor (with nothing selected it works like <kbd>Q</kbd>)<br><kbd>B</kbd> toggle viewshed (what the selected unit can see)<br><kbd>O</kbd> bridge layer: lay its bridge (a 30 × 100 m deck from the vehicle out through the cursor, within 300 m; takes 20 s, anyone can use it, boats pass under)<br><kbd>G</kbd> group selected units (click one to select all, they move at the slowest unit's speed); <kbd>G</kbd> again splits the group; right-click a group with ungrouped units selected to add them to it<br>Hold <kbd>Q</kbd>: line of sight from the cursor, with range rings for your army's weapons (red = hidden by hills, trees or towns)</p>
+    <p>Hold <kbd>V</kbd>: line-of-sight tool from selected unit to cursor (with nothing selected it works like <kbd>Q</kbd>)<br><kbd>B</kbd> toggle viewshed (what the selected unit can see)<br><kbd>M</kbd> terrain height map: the ground coloured by height (green low, brown high, pale grey peaks), with a legend<br><kbd>O</kbd> bridge layer: lay its bridge (a 30 × 100 m deck from the vehicle out through the cursor, within 300 m; takes 20 s, anyone can use it, boats pass under)<br><kbd>G</kbd> group selected units (click one to select all, they move at the slowest unit's speed); <kbd>G</kbd> again splits the group; right-click a group with ungrouped units selected to add them to it<br>Hold <kbd>Q</kbd>: line of sight from the cursor, with range rings for your army's weapons (red = hidden by hills, trees or towns)</p>
   </div>
   </div>
   <h3>How it works</h3>
@@ -111,10 +113,14 @@
 <script src="js/units_1800.js"></script>
 <script src="js/units_naval.js"></script>
 <script src="js/units_air.js"></script>
+<script src="js/engineers.js"></script>
 <script src="js/sim.js"></script>
 <script src="js/logistics.js"></script>
 <script src="js/ai.js"></script>
 <script src="js/air.js"></script>
+<script src="js/sams.js"></script>
+<script src="js/sead.js"></script>
+<script src="js/fuel.js"></script>
 <script src="js/render.js"></script>
 <script src="js/ui.js"></script>
 <script src="js/menu.js"></script>

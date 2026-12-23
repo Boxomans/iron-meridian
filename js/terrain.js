@@ -12,6 +12,8 @@ const TOWN_NAMES = ['Kessel', 'Marhof', 'Lindau-Ost', 'Brenna', 'Talheim', 'Oste
 T.setSize = function (wx, wy, layout) { T.WX = wx; T.WY = wy; T.NX = wx / T.CELL; T.NY = wy / T.CELL; T.layout = layout || 'std'; };
 T.heightAt = function (x, y) {
   const N = T.NX, C = T.CELL;
+  // off the battle map, in the rear areas: the land as the rear-area pictures have it
+  if ((x < 0 || y < 0 || x > T.WX || y > T.WY) && G.ext && A.near) { const h = A.heightOff(x, y); if (h != null) return h; }
   let fx = x / C - 0.5, fy = y / C - 0.5;
   if (fx < 0) fx = 0; if (fy < 0) fy = 0;
   if (fx > N - 1.001) fx = N - 1.001; if (fy > T.NY - 1.001) fy = T.NY - 1.001;
@@ -55,6 +57,8 @@ T.typeAt = function (x, y) {
   if (i < 0) i = 0; if (j < 0) j = 0; if (i >= T.NX) i = T.NX - 1; if (j >= T.NY) j = T.NY - 1;
   return T.type[j * T.NX + i];
 };
+// land cover for sight lines: on the map the battle map's own; off it, the rear area's (woods there block sight too)
+T.coverAt = (x, y) => (x < 0 || y < 0 || x >= T.WX || y >= T.WY) && G.ext && A.near ? (A.typeOff(x, y) ?? T.OPEN) : T.typeAt(x, y);
 T.cover = (x, y) => { const t = T.typeAt(x, y); return t === T.FOREST || t === T.TOWN; };
 T.slopeAt = function (x, y) {
   const e = 6;
@@ -63,7 +67,8 @@ T.slopeAt = function (x, y) {
 };
 T.typeName = t => ['Open', 'Forest', 'Town', 'Water', 'Road'][t];
 T.bioAt = (x, y) => T.bio ? T.bio[U.clamp((y / T.CELL) | 0, 0, T.NY - 1) * T.NX + U.clamp((x / T.CELL) | 0, 0, T.NX - 1)] : 0;
-T.groundName = (x, y) => { const t = T.typeAt(x, y), b = T.bioAt(x, y); return t === T.OPEN && b ? ['', 'Sand', 'Snow', 'Marsh'][b] : t === T.FOREST && b === T.SWAMP ? 'Swamp forest' : T.typeName(t); };
+T.groundName = (x, y) => (x < 0 || y < 0 || x >= T.WX || y >= T.WY) && G.ext && A.near ? T.typeName(T.coverAt(x, y)) : T.groundName0(x, y);
+T.groundName0 = (x, y) => { const t = T.typeAt(x, y), b = T.bioAt(x, y); return t === T.OPEN && b ? ['', 'Sand', 'Snow', 'Marsh'][b] : t === T.FOREST && b === T.SWAMP ? 'Swamp forest' : T.typeName(t); };
 
 // Build the battle map as an exact cut-out of the continent.
 // loc = { x, y, rot }: centre in km and rotation (0: sides west/east, 90: sides north/south)
@@ -75,8 +80,8 @@ T.generate = function (seed, loc, kind, arena) {
   const rot = loc.rot || 0, cx = loc.x, cy = loc.y;
   T.loc = { x: cx, y: cy, rot };
   // local metres <-> continent km
-  const toW = (xm, ym) => { const u = (xm - WX / 2) / 1000, v = (ym - WY / 2) / 1000; return rot === 90 ? [cx - v, cy + u] : [cx + u, cy + v]; };
-  const toL = (X, Y) => { const dx = X - cx, dy = Y - cy; return rot === 90 ? [dy * 1000 + WX / 2, -dx * 1000 + WY / 2] : [dx * 1000 + WX / 2, dy * 1000 + WY / 2]; };
+  const toW = (xm, ym) => { const [du, dv] = WG.rot((xm - WX / 2) / 1000, (ym - WY / 2) / 1000, rot); return [cx + du, cy + dv]; };
+  const toL = (X, Y) => { const [u, v] = WG.unrot(X - cx, Y - cy, rot); return [u * 1000 + WX / 2, v * 1000 + WY / 2]; };
   T.toW = toW; T.toL = toL;
   const box = WG.win(cx, cy, WX / 1000, WY / 1000, rot);
   const h = T.h = new Float32Array(N * NY), ty = T.type = new Uint8Array(N * NY), bio = T.bio = new Uint8Array(N * NY), river = T.river = new Uint8Array(N * NY), deck = T.deck = new Uint8Array(N * NY); // river: fordable water (rivers, swamp ponds) as opposed to lakes and sea
@@ -218,24 +223,42 @@ T.generate = function (seed, loc, kind, arena) {
     if (x < -t.r || y < -t.r || x > WX + t.r || y > WY + t.r) continue;
     T.towns.push({ x, y, r: t.r, name: t.name, kind: t.kind, rank: t.rank });
   }
+  // each town gets a shape of its own instead of a circle: stretched along an axis (a valley, a road), lobed, ragged,
+  // with a few outlying hamlets. t.shape(x, y) is under 1 inside it; t.ext the farthest it reaches from the centre
+  for (const t of T.towns) {
+    const hs = k => WG.hash(Math.round(t.x), Math.round(t.y), 40 + k);
+    const el = 1 + hs(0) * (t.rank === 3 ? 1.6 : 1.1), ax = hs(1) * Math.PI, ca = Math.cos(ax), sa = Math.sin(ax);
+    const ma = Math.sqrt(el), mi = 1 / ma;
+    const harm = [2, 3, 4, 5].map((k, i) => ({ k, a: (0.06 + hs(2 + i) * 0.16) * (k === 2 ? 1.2 : 1), p: hs(6 + i) * Math.PI * 2 }));
+    const sats = []; const ns = Math.floor(hs(10) * (t.rank === 3 ? 2.5 : 4));
+    for (let q = 0; q < ns; q++) { const a = hs(11 + q) * Math.PI * 2, d = t.r * (0.95 + hs(15 + q) * 0.55); sats.push({ x: Math.cos(a) * d, y: Math.sin(a) * d, r: t.r * (0.18 + hs(19 + q) * 0.22) }); }
+    t.shape = (x, y) => {
+      const dx = x - t.x, dy = y - t.y, u = dx * ca + dy * sa, v = -dx * sa + dy * ca;
+      const th = Math.atan2(v, u); let rr = 1; for (const h of harm) rr += h.a * Math.cos(h.k * th + h.p);
+      let d = Math.hypot(u / ma, v / mi) / (t.r * rr);
+      for (const sp of sats) d = Math.min(d, Math.hypot(dx - sp.x, dy - sp.y) / sp.r + 0.1);
+      return d;
+    };
+    t.ext = t.r * Math.max(ma * 1.7, 1.6);
+  }
   // flatten ground under towns
   for (const t of T.towns) {
-    const hc = T.heightAt(t.x, t.y), R = t.r * 1.5;
+    const hc = T.heightAt(t.x, t.y), R = t.ext;
     for (let j = Math.max(0, ((t.y - R) / C) | 0); j < Math.min(NY, ((t.y + R) / C) | 0); j++)
       for (let i = Math.max(0, ((t.x - R) / C) | 0); i < Math.min(N, ((t.x + R) / C) | 0); i++) {
         const k = j * N + i; if (ty[k] === T.WATER) continue;
-        const d = Math.hypot((i + 0.5) * C - t.x, (j + 0.5) * C - t.y) / R;
+        const d = Math.min(1, t.shape((i + 0.5) * C, (j + 0.5) * C) / 1.4);
         if (d < 1) h[k] = U.lerp(h[k], hc, 0.7 * (1 - d * d));
       }
   }
   // town footprints
   for (const t of T.towns) {
-    const R = t.r * 1.3;
+    const R = t.ext;
     for (let j = Math.max(0, ((t.y - R) / C) | 0); j < Math.min(NY, ((t.y + R) / C) | 0); j++)
       for (let i = Math.max(0, ((t.x - R) / C) | 0); i < Math.min(N, ((t.x + R) / C) | 0); i++) {
         const x = (i + 0.5) * C, y = (j + 0.5) * C, k = j * N + i;
         const [X, Y] = toW(x, y);
-        const d = Math.hypot(x - t.x, y - t.y) / t.r + (n3(X * 1000 / 60, Y * 1000 / 60, 2) - 0.5) * 0.6;
+        const d = t.shape(x, y) + (n3(X * 1000 / 60, Y * 1000 / 60, 2) - 0.5) * 0.55 + (n3(X * 1000 / 22, Y * 1000 / 22, 5) - 0.5) * 0.25;
         if (d < 1 && ty[k] !== T.WATER) ty[k] = T.TOWN;
       }
   }
@@ -329,16 +352,25 @@ T.generate = function (seed, loc, kind, arena) {
       const d = Math.hypot(r[i].x - t.x, r[i].y - t.y);
       if (d < bd && d < t.r) { bd = d; ang = Math.atan2(r[i + 1].y - r[i].y, r[i + 1].x - r[i].x); }
     }
-    const sp = t.rank < 2 ? 115 : 95, R = t.r * 0.92, n = Math.floor(R / sp);
+    // streets run as far as the built-up shape does: each grid line is cut into its stretches inside the town
+    const sp = t.rank < 2 ? 115 : 95, R = t.ext, n = Math.floor(R / sp);
     for (const a of [ang, ang + Math.PI / 2]) {
       const dx = Math.cos(a), dy = Math.sin(a), px = -dy, py = dx;
       for (let q = -n; q <= n; q++) {
-        const off = q * sp, half = Math.sqrt(Math.max(0, R * R - off * off));
-        if (half < 40) continue;
-        const ox = t.x + px * off, oy = t.y + py * off;
-        const st = [{ x: ox - dx * half, y: oy - dy * half }, { x: ox + dx * half, y: oy + dy * half }];
-        st.cls = 'street'; st.w = T.ROADW.street;
-        markRoad(st); T.roads.push(st);
+        const off = q * sp, ox = t.x + px * off, oy = t.y + py * off;
+        let s0 = null;
+        for (let l = -R; l <= R + 1e-6; l += 10) {
+          const inside = l < R && t.shape(ox + dx * l, oy + dy * l) < 0.88;
+          if (inside && s0 === null) s0 = l;
+          else if (!inside && s0 !== null) {
+            if (l - s0 >= 50) {
+              const st = [{ x: ox + dx * s0, y: oy + dy * s0 }, { x: ox + dx * (l - 10), y: oy + dy * (l - 10) }];
+              st.cls = 'street'; st.w = T.ROADW.street;
+              markRoad(st); T.roads.push(st);
+            }
+            s0 = null;
+          }
+        }
       }
     }
   }

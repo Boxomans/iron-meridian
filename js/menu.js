@@ -25,20 +25,22 @@ const MENU = {
   POINTS: [1000, 1500, 2000, 3000, 5000, 'Custom'],
   ZONES: [1, 2, 3, 4, 5, 6, 7, 8, 9],
   LENGTHS: [
-    { name: 'Short', min: 30, goal: 4000 },
-    { name: 'Standard', min: 45, goal: 6000 },
-    { name: 'Long', min: 60, goal: 9000 },
-    { name: 'Very long', min: 90, goal: 14000 },
-    { name: 'Epic', min: 120, goal: 20000 },
-    { name: 'Unlimited', min: 0, goal: 10000 }, // no clock
+    // score goals sized so a side holding most of the zones (about 6 score/s) gets there near the time limit, not a
+    // quarter of the way in (the old goals ended a Standard battle in 10-15 minutes)
+    { name: 'Short', min: 30, goal: 10000 },
+    { name: 'Standard', min: 45, goal: 16000 },
+    { name: 'Long', min: 60, goal: 22000 },
+    { name: 'Very long', min: 90, goal: 32000 },
+    { name: 'Epic', min: 120, goal: 43000 },
+    { name: 'Unlimited', min: 0, goal: 30000 }, // no clock
   ],
   INCOME: [
     { name: 'Off', mul: 0, note: 'No income — fight with your starting points only' },
-    { name: 'Very low', mul: 0.25, note: 'A quarter of normal income: 1 pt/s, plus a quarter of what your zones give' },
-    { name: 'Low', mul: 0.5, note: 'Half income: about 2 pts/s, plus half of what your zones give' },
-    { name: 'Normal', mul: 1, note: '4 pts/s, plus 1–3 pts/s for each zone you hold' },
-    { name: 'High', mul: 2, note: 'Double income' },
-    { name: 'Very high', mul: 3, note: 'Triple income — reinforcements arrive fast' },
+    { name: 'Very low', mul: 0.1, note: '0.4 pts/s, plus a tenth of what your zones give' },
+    { name: 'Low', mul: 0.25, note: '1 pt/s, plus a quarter of what your zones give' },
+    { name: 'Normal', mul: 0.5, note: '2 pts/s, plus half of what your zones give' },
+    { name: 'High', mul: 1, note: '4 pts/s, plus 1–3 pts/s for each zone you hold' },
+    { name: 'Very high', mul: 2, note: 'Double the high rate — reinforcements arrive fast' },
   ],
   DIFFS: [
     { name: 'Easy', mul: 0.75, note: 'Enemy gets 25% fewer points and income' },
@@ -46,15 +48,22 @@ const MENU = {
     { name: 'Hard', mul: 1.3, note: 'Enemy gets 30% more points and income' },
   ],
   // cont 0 Meridia / 1 Random; mode 0 arena / 1 free; x, y = battle centre (km) for free placement
-  cfg: { side: 0, fb: ORB.DEFAULT.B.slice(), fr: ORB.DEFAULT.R.slice(), fn: { B: {}, R: {} }, lim: 0, cont: 0, mode: 0, region: 1, seed: 0, size: 1, cw: 8, ch: 6, terr: 0, x: -1, y: -1, vic: 0, sea: 0, pts: 2, cp: 2500, zn: 4, inc: 3, len: 1, diff: 1 },
+  cfg: { side: 0, fb: ORB.DEFAULT.B.slice(), fr: ORB.DEFAULT.R.slice(), fn: { B: {}, R: {} }, lim: 0, cont: 0, mode: 0, region: 1, seed: 0, size: 1, cw: 8, ch: 6, terr: 0, x: -1, y: -1, vic: 0, sea: 0, sw: 0, ns: 0, pts: 2, cp: 2500, zn: 4, inc: 3, len: 1, diff: 1 },
   started: false,
   view: { z: 1, cx: 500, cy: 250 },
   pv: { z: 1, cx: 2000, cy: 2000 }, // battle preview view: zoom and centre (m) // continent map view: zoom and centre (km)
 };
 
 // settings survive restart / return to menu through the URL hash (works inside the artifact frame too)
+// the last settings are kept between launches: with no settings in the address (a fresh start of the game), the
+// saved ones are used, never with go=1 (it opens on the menu)
+MENU.SAVE_KEY = 'im_lastcfg';
+MENU.saveCfg = function () {
+  try { const c = MENU.cfg; localStorage.setItem(MENU.SAVE_KEY, MENU.hashStr(c.seed) + (c.mode === 1 && c.x >= 0 ? `&x=${Math.round(c.x * 10)}&y=${Math.round(c.y * 10)}` : '')); } catch (e) { /* storage full or off */ }
+};
 MENU.readHash = function () {
-  const h = new URLSearchParams(location.hash.slice(1));
+  let saved = ''; try { saved = localStorage.getItem(MENU.SAVE_KEY) || ''; } catch (e) { /* none */ }
+  const h = new URLSearchParams(location.hash.slice(1) || saved.replace(/&go=1/g, ''));
   const num = (v, d, max) => { const n = parseInt(v, 10); return Number.isFinite(n) && n >= 0 && n <= max ? n : d; };
   const c = MENU.cfg;
   c.cont = num(h.get('c'), 0, 1); c.mode = num(h.get('mo'), 0, 1); c.region = num(h.get('rg'), 1, 9);
@@ -62,7 +71,7 @@ MENU.readHash = function () {
   c.size = num(h.get('m'), 1, 4); c.cw = U.clamp(num(h.get('cw'), 8, 99), 2, MENU.CUSTOM_MAX); c.ch = U.clamp(num(h.get('ch'), 6, 99), 2, MENU.CUSTOM_MAX);
   c.terr = num(h.get('t'), 0, WG.TERRAINS.length - 1);
   c.x = h.get('x') != null ? num(h.get('x'), -10, 9999) / 10 : -1; c.y = h.get('y') != null ? num(h.get('y'), -10, 9999) / 10 : -1;
-  c.pts = num(h.get('p'), 2, 5); c.cp = U.clamp(num(h.get('cp'), 2500, 100000), 100, 100000); c.len = num(h.get('l'), 1, 5); c.diff = num(h.get('d'), 1, 2); c.inc = num(h.get('i'), 3, 5); c.zn = num(h.get('z'), 4, 8); c.vic = num(h.get('v'), 0, 2); c.sea = num(h.get('sea'), 0, 1);
+  c.pts = num(h.get('p'), 2, 5); c.cp = U.clamp(num(h.get('cp'), 2500, 100000), 100, 100000); c.len = num(h.get('l'), 1, 5); c.diff = num(h.get('d'), 1, 2); c.inc = num(h.get('i'), 3, 5); c.zn = num(h.get('z'), 4, 8); c.vic = num(h.get('v'), 0, 2); c.sea = num(h.get('sea'), 0, 1); c.sw = num(h.get('sw'), 0, 1); c.ns = num(h.get('ns'), 0, 1);
   c.side = num(h.get('ps'), 0, 2);
   // "id" or "id*3" (three of that orbat)
   c.fn = { B: {}, R: {} };
@@ -73,7 +82,7 @@ MENU.readHash = function () {
 };
 MENU.hashStr = function (seed) {
   const c = MENU.cfg;
-  let s = `c=${c.cont}&mo=${c.mode}&rg=${c.region}&m=${c.size}&cw=${c.cw}&ch=${c.ch}&t=${c.terr}&p=${c.pts}&cp=${c.cp}&z=${c.zn}&i=${c.inc}&l=${c.len}&d=${c.diff}&v=${c.vic}&sea=${c.sea}&ps=${c.side}&fb=${MENU.forceStr('B')}&fr=${MENU.forceStr('R')}&ul=${c.lim}`;
+  let s = `c=${c.cont}&mo=${c.mode}&rg=${c.region}&m=${c.size}&cw=${c.cw}&ch=${c.ch}&t=${c.terr}&p=${c.pts}&cp=${c.cp}&z=${c.zn}&i=${c.inc}&l=${c.len}&d=${c.diff}&v=${c.vic}&sea=${c.sea}&sw=${c.sw}&ns=${c.ns}&ps=${c.side}&fb=${MENU.forceStr('B')}&fr=${MENU.forceStr('R')}&ul=${c.lim}`;
   if (c.cont === 1) s += `&s=${seed}`;
   return s;
 };
@@ -101,8 +110,9 @@ MENU.sz = function () {
 // where the battle is: { x, y, rot } and the arena data for this size, if any
 MENU.where = function () {
   const c = MENU.cfg;
+  G.swap = !!c.sw; // Swap sides: the same map, BLUFOR deploying at the east end (G.west)
   if (MENU.isArena()) { const r = MENU.region(); return { loc: { x: r.x, y: r.y, rot: r.rot }, arena: r.sizes[MENU.sz().name] }; }
-  return { loc: { x: c.x, y: c.y, rot: 0 }, arena: null };
+  return { loc: { x: c.x, y: c.y, rot: c.ns ? 90 : 0 }, arena: null }; // North–south: the sides at the north and south ends
 };
 
 MENU.build = function () {
@@ -116,7 +126,7 @@ MENU.build = function () {
       <h1>IRON MERIDIAN</h1>
       <div class="sub">Tactical command · 1800–1989</div>
       <div class="mrow"><label>Play as</label><div class="seg">${seg('side', MENU.SIDES)}</div><div class="mnote" id="mSideNote"></div></div>
-      <div class="mrow"><label>Forces</label><div class="forces">${['B', 'R'].map(sd => `<div class="fcol"><div class="fhead ${sd === 'B' ? 'side-b' : 'side-r'}">${sd === 'B' ? 'BLUFOR' : 'REDFOR'}</div><div class="fchips" id="mFor${sd}"></div><select class="fadd" data-side="${sd}"></select></div>`).join('')}</div><div class="mnote" id="mNatNote"></div></div>
+      <div class="mrow"><label>Forces</label><div class="forces">${['B', 'R'].map(sd => `<div class="fcol"><div class="fhead ${sd === 'B' ? 'side-b' : 'side-r'}">${sd === 'B' ? 'BLUFOR' : 'REDFOR'}</div><div class="fchips" id="mFor${sd}"></div><div class="fadd" data-side="${sd}"><button class="faddbtn" title="Click an orbat to add it; Shift-click to add several without closing the list">+ Add orbat…</button><div class="faddpop"><input class="faddq" placeholder="Filter… (Shift-click adds several)"><div class="faddlist"></div></div></div></div>`).join('')}</div><div class="mnote" id="mNatNote"></div></div>
       <div class="msets"><div class="mcol">
       <div class="mrow"><label>Unit limits</label><div class="seg">${seg('lim', MENU.LIMITS)}</div><div class="mnote" id="mLimNote"></div></div>
       <div class="mrow"><label>Continent</label><div class="seg">${seg('cont', WG.CONTINENTS)}</div><div class="mnote" id="mContNote"></div></div>
@@ -152,6 +162,8 @@ MENU.build = function () {
             <span id="mWorldInfo" class="dim"></span>
             <span class="grow"></span>
             <span id="seedCtl"><span class="dim">Seed</span> <input id="mSeed" type="text" inputmode="numeric" maxlength="6" spellcheck="false"> <button id="mNewMap">New continent</button></span>
+            <button id="mNS" title="Free placement: lay the battle out north–south (the sides at the north and south ends) instead of east–west">East–west</button>
+            <button id="mSwap" title="Turn the map round: each side deploys at the other end">Swap sides</button>
             <button id="mNewSpot">New spot</button>
             <button id="mZoomTo">Zoom to battle</button>
           </div>
@@ -193,11 +205,29 @@ MENU.build = function () {
   });
   document.getElementById('mStart').onclick = () => { if (MENU.natOK()) MENU.start(); };
   document.getElementById('mOrbats').onclick = () => ORBUI.open();
-  el.querySelectorAll('select.fadd').forEach(sel => sel.addEventListener('change', () => {
-    const k = sel.dataset.side === 'B' ? 'fb' : 'fr';
-    if (sel.value && !MENU.cfg[k].includes(sel.value)) MENU.cfg[k].push(sel.value);
-    sel.value = ''; MENU.refresh();
-  }));
+  // the add-orbat list: a click adds an orbat and closes it; Shift-click adds and keeps it open for more
+  const closeAdd = () => el.querySelectorAll('div.fadd.open').forEach(f => f.classList.remove('open'));
+  el.querySelectorAll('div.fadd').forEach(box => {
+    const q = box.querySelector('.faddq');
+    box.querySelector('.faddbtn').onclick = e => {
+      e.stopPropagation(); const was = box.classList.contains('open'); closeAdd();
+      if (!was) { box.classList.add('open'); q.value = ''; MENU.filterAdd(box); q.focus(); }
+    };
+    q.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Escape') closeAdd(); });
+    q.addEventListener('input', () => MENU.filterAdd(box));
+    box.querySelector('.faddpop').addEventListener('mousedown', e => { if (e.target !== q) e.preventDefault(); }); // clicking an orbat keeps the filter box focused
+    box.querySelector('.faddlist').addEventListener('click', e => {
+      e.stopPropagation();
+      const er = e.target.closest('.fera');
+      if (er) { const k = er.dataset.k; MENU.eraOpen[k] = !MENU.eraOpen[k]; er.classList.toggle('open', MENU.eraOpen[k]); return; }
+      const it = e.target.closest('.fitem'); if (!it) return;
+      const k = box.dataset.side === 'B' ? 'fb' : 'fr';
+      if (!MENU.cfg[k].includes(it.dataset.id)) MENU.cfg[k].push(it.dataset.id);
+      if (!e.shiftKey) closeAdd();
+      MENU.refresh();
+    });
+  });
+  document.addEventListener('mousedown', e => { if (!e.target.closest || !e.target.closest('div.fadd')) closeAdd(); });
   const pin = document.getElementById('mPts');
   pin.addEventListener('keydown', e => e.stopPropagation());
   pin.addEventListener('input', () => { const n = parseInt(pin.value, 10); if (n >= 100 && n <= 100000) { MENU.cfg.cp = n; MENU.refresh(true); } });
@@ -205,6 +235,8 @@ MENU.build = function () {
   document.getElementById('mHelp').onclick = () => UI.toggleHelp(true);
   document.getElementById('mNewMap').onclick = () => { MENU.cfg.seed = Math.floor(Math.random() * 1e6); MENU.setMap(true); };
   MENU.bindCode();
+  document.getElementById('mNS').onclick = () => { const c = MENU.cfg; c.ns = c.ns ? 0 : 1; MENU.refresh(); MENU.setMap(false); };
+  document.getElementById('mSwap').onclick = () => { MENU.cfg.sw = MENU.cfg.sw ? 0 : 1; G.swap = !!MENU.cfg.sw; MENU.refresh(); MENU.drawPreview(); MENU.drawWorld(); };
   document.getElementById('mNewSpot').onclick = () => { MENU.cfg.mode = 1; MENU.refresh(); MENU.setMap(true); };
   document.getElementById('mZoomTo').onclick = () => { MENU.focusBattle(); MENU.drawWorld(); };
   for (const [id, key] of [['mCw', 'cw'], ['mCh', 'ch']]) {
@@ -250,26 +282,63 @@ MENU.ocount = (sd, id) => (MENU.cfg.fn && MENU.cfg.fn[sd] && MENU.cfg.fn[sd][id]
 MENU.forceStr = sd => (sd === 'B' ? MENU.cfg.fb : MENU.cfg.fr).map(id => MENU.ocount(sd, id) > 1 ? id + '*' + MENU.ocount(sd, id) : id).join(',');
 MENU.natOK = () => MENU.cfg.fb.length > 0 && MENU.cfg.fr.length > 0;
 // the "add orbat" list: historical orbats by era, then every nation's full roster, then your own
+// the add-orbat window: three lists side by side (land, air, sea), each scrolling on its own, with an era heading over
+// each part that folds open and shut (MENU.eraOpen remembers which are open)
+MENU.eraOpen = {};
 MENU.orbOptions = function (taken) {
   const all = ORB.all().filter(o => !taken.includes(o.id)), esc = U.esc || (t => t);
-  let h = '<option value="">+ Add orbat…</option>';
-  // historical orbats: one group per year, a nation heading, then that nation's orbats
-  const ind = '\u00a0\u00a0\u00a0\u00a0';
-  for (const [year, nats] of ORB.byYearNation(all.filter(o => !o.auto && o.builtin))) {
-    h += `<optgroup label="${year || 'Undated'}">`;
-    for (const [nat, l] of nats) h += `<option disabled class="onat">${esc(NATION[nat] ? NATION[nat].name : nat)}</option>` + l.map(o => `<option value="${o.id}">${ind}${esc(o.name)}</option>`).join('');
-    h += '</optgroup>';
-  }
+  const q = o => esc((o.name + ' ' + (o.desc || '') + ' ' + o.units.map(([k]) => DEFS[k] ? DEFS[k].name : '').join(' ')).toLowerCase());
+  const item = (o, label) => `<div class="fitem" data-id="${o.id}" data-q="${q(o)}" title="${esc(o.desc || '')}">${esc(label)}</div>`;
+  const span = (e, l) => { const ys = l.map(o => o.year).filter(Boolean); if (!ys.length) return e.years; const a = Math.min(...ys), b = Math.max(...ys); return a === b ? '' + a : `${a}–${b}`; };
+  const byYear = l => { let h = ''; for (const [year, nats] of ORB.byYearNation(l)) { h += `<div class="fgrp">${year || 'Undated'}</div>`; for (const [nat, ol] of nats) h += `<div class="fnat">${esc(NATION[nat] ? NATION[nat].name : nat)}</div>` + ol.map(o => item(o, o.name)).join(''); } return h; };
+  const era = (col, id, name, body, n) => body ? `<div class="fera${MENU.eraOpen[col + ':' + id] ? ' open' : ''}" data-k="${col}:${id}"><span class="fcar"></span>${esc(name)} <span class="fn">${n}</span></div><div class="fbody">${body}</div>` : '';
+  const nation = (l, label) => { let h = ''; const by = new Map(); for (const o of l) { if (!by.has(o.nation)) by.set(o.nation, []); by.get(o.nation).push(o); }
+    for (const [nat, ol] of by) h += `<div class="fnat">${esc(NATION[nat] ? NATION[nat].name : nat)}</div>` + ol.map(o => item(o, label(o))).join(''); return h; };
+  let land = '', air = '', sea = '';
+  const strip = o => o.name.replace(/ \([^)]*\)$/, '');
   for (const e of ERAS) {
-    const l = all.filter(o => o.era === e.id && o.auto);
-    if (l.length) h += `<optgroup label="All units — ${e.name}">` + l.map(o => `<option value="${o.id}">${esc(NATION[o.nation].name)} (${e.short})</option>`).join('') + '</optgroup>';
+    const hist = all.filter(o => o.builtin && !o.auto && !o.kind && o.era === e.id), auto = all.filter(o => o.auto && o.era === e.id);
+    let body = '';
+    for (const [year, nats] of ORB.byYearNation(hist)) { body += `<div class="fgrp">${year || 'Undated'}</div>`; for (const [nat, l] of nats) body += `<div class="fnat">${esc(NATION[nat] ? NATION[nat].name : nat)}</div>` + l.map(o => item(o, o.name)).join(''); }
+    if (auto.length) body += '<div class="fgrp">All units</div>' + auto.map(o => item(o, NATION[o.nation].name)).join('');
+    land += era('land', e.id, `${e.name} (${span(e, hist)})`, body, hist.length + auto.length);
+    const al = all.filter(o => o.kind === 'air' && o.era === e.id), sl = all.filter(o => (o.kind === 'navy' || o.kind === 'coast') && o.era === e.id);
+    air += era('air', e.id, `${e.name} (${span(e, al)})`, byYear(al), al.length);
+    sea += era('sea', e.id, `${e.name} (${span(e, sl)})`, byYear(sl), sl.length);
   }
   const cu = all.filter(o => !o.builtin);
-  if (cu.length) h += '<optgroup label="Your orbats">' + cu.map(o => `<option value="${o.id}">${esc(o.name)}</option>`).join('') + '</optgroup>';
-  return h;
+  if (cu.length) land += era('land', 'custom', 'Your orbats', cu.map(o => item(o, o.name)).join(''), cu.length);
+  const col = (k, t, h) => `<div class="fcol2" data-col="${k}"><div class="fhd">${t}</div><div class="fscroll">${h || '<div class="fnat">Nothing left to add</div>'}</div></div>`;
+  return col('land', 'Land', land) + col('air', 'Air', air) + col('sea', 'Sea', sea);
+};
+// the filter box: show only orbats matching it (by name, description or the units in them), opening every era that has one
+MENU.filterAdd = function (box) {
+  const q = box.querySelector('.faddq').value.trim().toLowerCase();
+  for (const sc of box.querySelectorAll('.fscroll')) {
+    const kids = [...sc.children];
+    for (const c of sc.querySelectorAll('.fitem')) c.hidden = !!q && !c.dataset.q.includes(q);
+    // fold headings away when nothing under them is left
+    for (let i = kids.length - 1, sawNat = false, sawGrp = false, sawBody = false; i >= 0; i--) {
+      const c = kids[i];
+      if (c.classList.contains('fbody')) {
+        const its = [...c.querySelectorAll('.fitem')];
+        let n = false, g = false;
+        for (const x of [...c.children].reverse()) {
+          if (x.classList.contains('fitem')) { if (!x.hidden) n = g = true; }
+          else if (x.classList.contains('fnat')) { x.hidden = !!q && !n; n = false; }
+          else if (x.classList.contains('fgrp')) { x.hidden = !!q && !g; g = false; n = false; }
+        }
+        sawBody = its.some(x => !x.hidden);
+        c.classList.toggle('show', !!q && sawBody);
+      } else if (c.classList.contains('fera')) { c.hidden = !!q && !sawBody; sawBody = false; }
+    }
+  }
 };
 MENU.points = () => { const p = MENU.POINTS[MENU.cfg.pts]; return typeof p === 'number' ? p : MENU.cfg.cp; };
 MENU.refresh = function (typing) {
+  MENU.saveCfg();
+  { const b = document.getElementById('mSwap'); if (b) { b.classList.toggle('on', !!MENU.cfg.sw); b.textContent = MENU.cfg.sw ? 'Sides swapped' : 'Swap sides'; } }
+  { const b = document.getElementById('mNS'); if (b) { b.style.display = MENU.isArena() ? 'none' : ''; b.classList.toggle('on', !!MENU.cfg.ns); b.textContent = MENU.cfg.ns ? 'North–south' : 'East–west'; } }
   const c = MENU.cfg, arena = MENU.isArena();
   document.querySelectorAll('#menu button[data-k]').forEach(b => b.classList.toggle('on', c[b.dataset.k] === +b.dataset.i));
   const show = (id, on) => { document.getElementById(id).style.display = on ? '' : 'none'; };
@@ -289,12 +358,14 @@ MENU.refresh = function (typing) {
   for (const sd of ['B', 'R']) {
     const ids = sd === 'B' ? c.fb : c.fr;
     document.getElementById('mFor' + sd).innerHTML = ids.map(id => { const o = ORB.get(id); return o ? `<span class="fchip"><a data-view="${id}" title="${esc(o.auto ? NATION[o.nation].name + ' — all units' : o.name)} — click to view">${esc(o.auto ? NATION[o.nation].name + ' — all units (' + ERA[o.era].short + ')' : o.name)}</a><span class="fcount" title="How many of this orbat the side gets: multiplies every unit count"><button data-cnt="-1" data-id="${id}" data-side="${sd}">−</button><b>×${MENU.ocount(sd, id)}</b><button data-cnt="1" data-id="${id}" data-side="${sd}">+</button></span><button data-rm="${id}" data-side="${sd}" title="Remove">×</button></span>` : ''; }).join('') || '<span class="dim">No orbat</span>';
-    document.querySelector(`#menu select.fadd[data-side="${sd}"]`).innerHTML = MENU.orbOptions(ids);
+    { const box = document.querySelector(`#menu div.fadd[data-side="${sd}"]`), list = box.querySelector('.faddlist');
+      const tops = [...list.querySelectorAll('.fscroll')].map(x => x.scrollTop);
+      list.innerHTML = MENU.orbOptions(ids); MENU.filterAdd(box); list.querySelectorAll('.fscroll').forEach((x, i) => { x.scrollTop = tops[i] || 0; }); }
   }
   document.getElementById('mLimNote').textContent = MENU.LIMITS[c.lim].note;
   const names = s => ORB.nations(s === 'B' ? c.fb : c.fr).map(n => NATION[n].short).join(', ') || 'nobody';
   const me = c.side === 0 ? 'B' : 'R';
-  document.getElementById('mSideNote').textContent = c.side === 2 ? `The computer plays both sides — ${names('B')} against ${names('R')} — and you watch with full vision. Opponent strength doesn't apply.` : `You command ${c.side === 0 ? 'BLUFOR (deploys on the left, blue)' : 'REDFOR (deploys on the right, red)'}: ${names(me)}. The computer plays ${names(me === 'B' ? 'R' : 'B')}.`;
+  document.getElementById('mSideNote').textContent = c.side === 2 ? `The computer plays both sides — ${names('B')} against ${names('R')} — and you watch with full vision. Opponent strength doesn't apply.` : `You command ${c.side === 0 ? `BLUFOR (deploys on the ${c.sw ? 'right' : 'left'}, blue)` : `REDFOR (deploys on the ${c.sw ? 'left' : 'right'}, red)`}: ${names(me)}. The computer plays ${names(me === 'B' ? 'R' : 'B')}.`;
   document.getElementById('mNatNote').innerHTML = MENU.natOK() ? 'Each side buys from its orbats; any eras can meet. Click an orbat to see what is in it' : '<span class="bad">Each side needs at least one orbat</span>';
   document.getElementById('mStart').disabled = !MENU.natOK();
   show('mPtsCustom', MENU.POINTS[c.pts] === 'Custom');
@@ -310,16 +381,16 @@ MENU.refresh = function (typing) {
 MENU.spotFits = function () {
   const c = MENU.cfg, sz = MENU.sz();
   WG.init(MENU.wseed(), MENU.kind());
-  return c.x >= 0 && WG.placeable(c.x, c.y, sz.wx / 1000, sz.wy / 1000);
+  return c.x >= 0 && WG.placeable(c.x, c.y, sz.wx / 1000, sz.wy / 1000, c.ns ? 90 : 0);
 };
 MENU.pickSpot = function () {
   const c = MENU.cfg, sz = MENU.sz();
   WG.init(MENU.wseed(), MENU.kind());
-  const p = WG.pick(c.terr, sz.wx / 1000, sz.wy / 1000);
-  c.x = p.x; c.y = p.y; MENU.spotExact = p.ok;
+  const p = WG.pick(c.terr, sz.wx / 1000, sz.wy / 1000, null, c.ns ? 90 : 0);
+  c.x = p.x; c.y = p.y; MENU.spotExact = p.ok; MENU.saveCfg();
 };
 MENU.busy = function (text) {
-  const cv = document.getElementById('mPreview'), ctx = cv.getContext('2d');
+  const cv = MENU.sizePreview(), ctx = cv.getContext('2d');
   ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#0d0f0c'; ctx.fillRect(0, 0, cv.width, cv.height);
   ctx.fillStyle = '#8d9483'; ctx.font = '14px Segoe UI'; ctx.textAlign = 'center'; ctx.fillText(text, cv.width / 2, cv.height / 2);
 };
@@ -349,11 +420,16 @@ MENU.generate = function () {
   MENU.genKey = key;
   if (MENU.refresh && document.getElementById('mSeaNote')) MENU.refresh();
 };
-MENU.drawPreview = function () {
-  const cv = document.getElementById('mPreview'), ctx = cv.getContext('2d'), DPR = 1.5;
-  // the preview takes the map's shape: full width, height between 160 and 440 px
-  const CW = 600, CH = Math.round(U.clamp(CW * T.WY / T.WX, 160, 440));
+// the preview takes the map's shape: full width, height between 160 and 440 px. Sized from the settings, not the
+// generated map, so the menu is the right length at once (it used to start 400 px tall and jump once the map was made)
+MENU.sizePreview = function () {
+  const cv = document.getElementById('mPreview'), DPR = 1.5, sz = MENU.sz();
+  const CW = 600, CH = Math.round(U.clamp(CW * sz.wy / sz.wx, 160, 440));
   if (cv.width !== CW * DPR || cv.height !== CH * DPR) { cv.width = CW * DPR; cv.height = CH * DPR; cv.style.height = 'auto'; cv.style.aspectRatio = CW + ' / ' + CH; }
+  return cv;
+};
+MENU.drawPreview = function () {
+  const cv = MENU.sizePreview(), ctx = cv.getContext('2d'), DPR = 1.5;
   const pv = MENU.pv, k = Math.min(cv.width / T.WX, cv.height / T.WY) * pv.z;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.fillStyle = '#0d0f0c'; ctx.fillRect(0, 0, cv.width, cv.height);
@@ -401,6 +477,8 @@ MENU.mapCode = function () {
   parts.push(MENU.SIZES[c.size].custom ? 'C' + c.cw + 'x' + c.ch : 'S' + c.size);
   parts.push('Z' + c.zn);
   if (c.sea) parts.push('SEA');
+  if (c.ns && !MENU.isArena()) parts.push('NS');
+  if (c.sw) parts.push('SWAP');
   return parts.join(' ');
 };
 MENU.parseCode = function (str) {
@@ -415,11 +493,15 @@ MENU.parseCode = function (str) {
     else if ((m = k.match(/^C(\d+)X(\d+)$/))) { c.size = MENU.SIZES.findIndex(s => s.custom); c.cw = +m[1]; c.ch = +m[2]; }
     else if ((m = k.match(/^Z(\d)$/))) c.zn = +m[1];
     else if (k === 'SEA') c.sea = 1;
+    else if (k === 'SWAP') c.sw = 1;
+    else if (k === 'NS') c.ns = 1;
     else return null;
   }
   if (c.cont == null || c.mode == null || c.size == null || !MENU.SIZES[c.size] || (c.mode === 1 && !(isFinite(c.x) && isFinite(c.y)))) return null;
   if (c.cont === 1 && c.mode === 0) return null;
   if (c.sea == null) c.sea = 0;
+  if (c.sw == null) c.sw = 0;
+  if (c.ns == null) c.ns = 0;
   return c;
 };
 MENU.loadCode = function (str) {
@@ -428,7 +510,7 @@ MENU.loadCode = function (str) {
   const c = MENU.cfg;
   if (p.cw) { c.cw = U.clamp(p.cw, 2, MENU.CUSTOM_MAX); c.ch = U.clamp(p.ch, 2, MENU.CUSTOM_MAX); }
   if (p.zn) c.zn = U.clamp(p.zn, 4, 8);
-  c.cont = p.cont; c.mode = p.mode; c.size = p.size; c.sea = p.sea;
+  c.cont = p.cont; c.mode = p.mode; c.size = p.size; c.sea = p.sea; c.sw = p.sw; c.ns = p.ns;
   if (p.seed != null) c.seed = p.seed;
   if (p.region != null) c.region = p.region;
   if (p.mode === 1) { c.x = p.x; c.y = p.y; }
@@ -492,9 +574,9 @@ MENU.initWorldView = function () {
       const hit = ARENAS.regions.findIndex(r => Math.hypot(r.x - X, r.y - Y) * s < 10);
       if (hit >= 0) { c.mode = 0; c.region = hit; if (c.size === 4) c.size = 1; MENU.refresh(); MENU.setMap(false); return; }
     }
-    const sz = MENU.sz(), w = sz.wx / 1000, h = sz.wy / 1000;
-    const x = Math.round(U.clamp(X, w / 2 + 1, WG.SX - w / 2 - 1) * 10) / 10, y = Math.round(U.clamp(Y, h / 2 + 1, WG.SY - h / 2 - 1) * 10) / 10;
-    if (!WG.placeable(x, y, w, h)) return;
+    const sz = MENU.sz(), w = sz.wx / 1000, h = sz.wy / 1000, rot = c.ns ? 90 : 0, bw = rot ? h : w, bh = rot ? w : h;
+    const x = Math.round(U.clamp(X, bw / 2 + 1, WG.SX - bw / 2 - 1) * 10) / 10, y = Math.round(U.clamp(Y, bh / 2 + 1, WG.SY - bh / 2 - 1) * 10) / 10;
+    if (!WG.placeable(x, y, w, h, rot)) return;
     c.mode = 1; c.x = x; c.y = y; MENU.refresh(); MENU.setMap(false);
   });
 };
@@ -514,19 +596,38 @@ MENU.drawWorld = function () {
   WG.init(MENU.wseed(), MENU.kind());
   const s = cv.width / WG.SX * v.z;
   const P = (X, Y) => [(X - v.cx) * s + cv.width / 2, (Y - v.cy) * s + cv.height / 2];
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, cv.width, cv.height);
   ctx.imageSmoothingEnabled = true;
   const [ox, oy] = P(0, 0);
   ctx.drawImage(WG.image(), ox, oy, WG.SX * s, WG.SY * s);
+  // zoomed in: the overview (1 px per km) goes soft, so a sharp picture of the view is made a moment after it stops moving
+  if (v.z >= 2) {
+    const hw = cv.width / 2 / s, hh = cv.height / 2 / s, key = [WG.seed, WG.kind, v.cx.toFixed(3), v.cy.toFixed(3), v.z.toFixed(3), cv.width].join('/');
+    const det = MENU.det;
+    if (det && det.seed === WG.seed && det.kind === WG.kind) { const [a, b] = P(det.x0, det.y0), [c2, d2] = P(det.x1, det.y1); ctx.drawImage(det.cv, a, b, c2 - a, d2 - b); }
+    if (!det || det.key !== key) {
+      clearTimeout(MENU.detT);
+      MENU.detT = setTimeout(() => {
+        const q = Math.min(1, 700 / cv.width), PW = Math.round(cv.width * q), PH = Math.round(cv.height * q);
+        const x0 = v.cx - hw, y0 = v.cy - hh, x1 = v.cx + hw, y1 = v.cy + hh;
+        MENU.det = { key, seed: WG.seed, kind: WG.kind, x0, y0, x1, y1, cv: WG.detailImage(x0, y0, x1, y1, PW, PH) };
+        MENU.drawWorld();
+      }, 120);
+    }
+  }
   const vis = (X, Y, m) => { const [x, y] = P(X, Y); return x > -m && y > -m && x < cv.width + m && y < cv.height + m; };
   ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-  // rivers get proper widths once zoomed in
-  if (v.z > 2.5) {
-    ctx.strokeStyle = 'rgb(70,110,145)';
-    for (const rv of WG.rivers) {
-      if (!rv.some(p => vis(p.x, p.y, 40))) continue;
-      const p = WG.smooth(rv, 2);
-      for (let i = 1; i < p.length; i++) { ctx.lineWidth = Math.max(0.8, U.clamp(Math.sqrt(p[i].q) / 11, 0.5, 2.6) * Math.min(3, v.z / 2.5)); const [a, b] = P(p[i - 1].x, p[i - 1].y), [c2, d] = P(p[i].x, p[i].y); ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(c2, d); ctx.stroke(); }
+  // rivers as lines: a pixel or two wide on screen (wider for big rivers), and their true width (about 50-260 m)
+  // once zoomed in far enough for that to be more
+  ctx.strokeStyle = 'rgb(70,110,145)';
+  const s1 = cv.width / WG.SX;
+  for (const rv of WG.rivers) {
+    if (!rv.some(p => vis(p.x, p.y, 40))) continue;
+    const p = rv._sm || (rv._sm = WG.smooth(rv, 2));
+    for (let i = 1; i < p.length; i++) {
+      const k = U.clamp(Math.sqrt(p[i].q) / 11, 0.5, 2.6);
+      ctx.lineWidth = Math.max(k * s1 * 0.8, 0.7 + k * 0.5, k * 0.1 * s);
+      const [a, b] = P(p[i - 1].x, p[i - 1].y), [c2, d] = P(p[i].x, p[i].y); ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(c2, d); ctx.stroke();
     }
   }
   // roads: highways, other roads, arena lanes
@@ -632,6 +733,7 @@ MENU.show = function (onStart) {
   MENU.initPause();
   MENU.refresh();
   if (go) { MENU.start(); return; }
+  MENU.sizePreview();
   document.getElementById('menu').style.display = 'flex';
   WG.init(MENU.wseed(), MENU.kind());
   if (!MENU.isArena() && MENU.cfg.x < 0) MENU.pickSpot();

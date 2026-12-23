@@ -3,6 +3,7 @@
 (function () {
   let last = 0;
   function loop(ts) {
+    requestAnimationFrame(loop); // first, so an error in one frame can't stop the game for good
     const realDt = Math.min(0.1, (ts - last) / 1000 || 0);
     last = ts;
     if (G.phase === 'battle' && !G.paused) {
@@ -18,7 +19,6 @@
     }
     UI.update(realDt);
     R.draw();
-    requestAnimationFrame(loop);
   }
   function boot() {
     document.getElementById('loading').style.display = 'none';
@@ -30,7 +30,7 @@
     UI.init();
     A.setup();
     G.cam.z = Math.max(0.18, R.H / 4000 * 1.3);
-    G.cam.x = G.spectate ? T.WX / 2 : G.player === 'B' ? 1150 : T.WX - 1150; G.cam.y = T.WY / 2;
+    G.cam.x = G.spectate ? T.WX / 2 : G.west(G.player) ? 1150 : T.WX - 1150; G.cam.y = T.WY / 2;
     if (G.spectate) { G.cam.z = Math.max(0.12, Math.min(R.W / T.WX, R.H / T.WY) * 0.95); document.getElementById('shop').style.display = 'none'; document.getElementById('btnStart').style.display = 'none'; G.startBattle(); }
     UI.mm.width = T.mini.width; UI.mm.height = T.mini.height;
     document.getElementById('tSeed').textContent = label;

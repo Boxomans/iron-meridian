@@ -16,6 +16,7 @@ A.turnRate = (u, v) => Math.min(u.def.turn || 0.6, A.GEE * A.gLimit(u.def) / Mat
 A.AIR_R = 1600;    // fighters go after enemy aircraft this close to their station...
 A.GND_R = 900;     // ...and bombers after ground targets this close
 A.LEASH = 2600;    // and give up a chase this far from it
+A.PLANE_M = 2500; // how far past the edge of a map with no rear area planes may fly to turn
 A.LOW = 70;        // height of a bombing or strafing run
 // those three grow with the plane's own circle: a jet orbiting 3.5 km out can't hold a 2.6 km leash
 A.airR = u => Math.max(A.AIR_R, A.orbitR(u) + 1500);
@@ -39,7 +40,7 @@ A.setup = function () {
   // boats can sail off the map too, onto the world's own water, when there is water to sail on
   G.navy = defs.some(d => d.type === 'boat') && (T.type.includes(T.WATER) || defs.some(d => d.warship));
   G.ext = G.air || G.navy;
-  A.M = G.ext ? Math.round(U.clamp(Math.max(T.WX, T.WY) * 2.5, 15000, 25000) / 100) * 100 : 0; // deep enough to keep airfields far out of reach of the front
+  A.M = G.ext ? Math.round(U.clamp(Math.max(T.WX, T.WY) * 4, 24000, 40000) / 100) * 100 : 0; // deep enough to keep airfields far out of reach of the front
   A.box = { x0: -A.M, y0: -A.M, x1: T.WX + A.M, y1: T.WY + A.M };
   A.outer = null;
   // the whole airspace coarsely, and a sharper ring 4 km around the map
@@ -86,7 +87,8 @@ A.gate = function (u, x, y) {
 // ---- the rear zone: airfields, and air defence / helicopters off the map
 A.zone = s => {
   const M = A.M;
-  return s === 'B' ? { x0: -M + 300, x1: 800, y0: -M * 0.7, y1: T.WY + M * 0.7 } : { x0: T.WX - 800, x1: T.WX + M - 300, y0: -M * 0.7, y1: T.WY + M * 0.7 };
+  // the whole depth of the airspace behind a side's edge of the map, north to south
+  return G.west(s) ? { x0: -M + 300, x1: 800, y0: -M + 300, y1: T.WY + M - 300 } : { x0: T.WX - 800, x1: T.WX + M - 300, y0: -M + 300, y1: T.WY + M - 300 };
 };
 A.rearDef = d => !!d && !d.balloon && (d.airfield || d.cat === 'AA' || d.type === 'heli' || d.type === 'boat');
 A.inZone = (s, x, y) => { const z = A.zone(s); return x >= z.x0 && x <= z.x1 && y >= z.y0 && y <= z.y1; };
@@ -140,6 +142,15 @@ A.dry = function (u) {
 // ---- air defence a side knows about: dug-in or fixed AA stays known once seen; mobile AA only while in sight
 A.fixedAA = e => e.def.cat === 'AA' && !e.mountedIn && !e.airborne && (!!e.def.transport || !!e.def.static || !(e.def.speed > 0)) && e.weapons.some(s => s.w.rh > 0);
 A.airReach = e => { let r = 0; for (const s of e.weapons) r = Math.max(r, s.w.rh || 0); return r; };
+// how much planes respect a known AA site: missiles over their whole reach; guns, which rarely hit a plane crossing at speed,
+// only close in (A.GUN_AR) and only where several overlap (A.cover). r stays the real reach, for the rings on the map
+A.GUN_AR = 900;
+A.hasMs = e => e.weapons.some(s => s.w.ms && (s.w.rh || 0) > 0);
+A.ring = (e, x, y, r) => { const ms = A.hasMs(e); return { x, y, r: r + 150, e, ms, ar: (ms ? r : Math.min(r, A.GUN_AR)) + 150, w: ms ? 3 : 1 }; };
+A.rA = t => t.ar || t.r;
+// weight of the AA covering a point: 3 for each missile site, 1 for each gun; auto CAS and the AI stay out where it is 3 or more
+A.cover = (S, x, y, pad) => A.threats(S).reduce((a, t) => a + (U.dist(x, y, t.x, t.y) < A.rA(t) + (pad || 0) ? t.w : 0), 0);
+A.HOT = 3;
 A.threats = function (S) {
   const c = A._thr || (A._thr = {});
   if (c[S] && c[S].t === G.time) return c[S].list;
@@ -147,10 +158,10 @@ A.threats = function (S) {
   for (const e of G.units) {
     if (!e.alive || e.side === S || e.airborne || e.mountedIn) continue;
     const kn = e.known && e.known[S];
-    if (kn) { list.push({ x: kn.x, y: kn.y, r: A.airReach(e) + 150, e }); continue; }
+    if (kn) { list.push(A.ring(e, kn.x, kn.y, A.airReach(e))); continue; }
     if (!e.visible[S]) continue;
     const r = A.airReach(e);
-    if (r >= 700) list.push({ x: e.x, y: e.y, r: r + 150, e });
+    if (r >= 700) list.push(A.ring(e, e.x, e.y, r));
   }
   c[S] = { t: G.time, list };
   return list;
@@ -168,8 +179,9 @@ A.dangers = function (S) {
     const ls = e.lastSeen && e.lastSeen[S]; if (!ls || G.time - ls.t > A.SEEN_T) continue;
     const r = A.airReach(e); if (r <= 0 || r >= 700 && e.visible[S]) continue; // big guns in sight are in threats already
     const k = Math.floor(ls.x / 600) * 4096 + Math.floor(ls.y / 600), cl = cells.get(k);
-    if (!cl) cells.set(k, { x: ls.x, y: ls.y, r: r + 150, n: 1 });
-    else { cl.x = (cl.x * cl.n + ls.x) / (cl.n + 1); cl.y = (cl.y * cl.n + ls.y) / (cl.n + 1); cl.n++; cl.r = Math.max(cl.r, r + 150); }
+    const er = (A.hasMs(e) ? r : Math.min(r, A.GUN_AR)) + 150;
+    if (!cl) cells.set(k, { x: ls.x, y: ls.y, r: er, n: 1 });
+    else { cl.x = (cl.x * cl.n + ls.x) / (cl.n + 1); cl.y = (cl.y * cl.n + ls.y) / (cl.n + 1); cl.n++; cl.r = Math.max(cl.r, er); }
   }
   for (const cl of cells.values()) list.push({ x: cl.x, y: cl.y, r: cl.r + 200 });
   for (const z of T.zones) if (z.owner && z.owner !== S) list.push({ x: z.x, y: z.y, r: z.r + 500 });
@@ -177,18 +189,21 @@ A.dangers = function (S) {
   return list;
 };
 A.turnR = u => { const v = u.def.speed / 3.6; return v / A.turnRate(u, v); };
-A.inThreat = (S, x, y, pad) => A.threats(S).some(t => U.dist(x, y, t.x, t.y) < t.r + (pad || 0));
+A.inThreat = (S, x, y, pad) => A.cover(S, x, y, pad) >= A.HOT;
 // steer round air defence: if the way to (gx, gy) cuts through a known AA umbrella we are outside of, follow its edge instead
-A.avoid = function (u, want, gx, gy, list) {
+// near: dangers reaching within this far of the goal are where the plane was sent to work, so it doesn't steer round them
+A.avoid = function (u, want, gx, gy, list, near) {
   let best = null, bd = Infinity;
   const dg = U.dist(u.x, u.y, gx, gy);
   for (const t of list || A.threats(u.side)) {
-    const dgt = U.dist(gx, gy, t.x, t.y), dt = U.dist(u.x, u.y, t.x, t.y), R0 = Math.min(t.r + 150 + A.turnR(u), dgt - 40);
-    if (dt <= t.r && dgt >= t.r) { // strayed inside while the goal is outside: head out, no more than 60° off the way to the goal
+    const tr = A.rA(t), dgt = U.dist(gx, gy, t.x, t.y);
+    if (near && dgt < tr + near) continue;
+    const dt = U.dist(u.x, u.y, t.x, t.y), R0 = Math.min(tr + 150 + A.turnR(u), dgt - 40);
+    if (dt <= tr && dgt >= tr) { // strayed inside while the goal is outside: head out, no more than 60° off the way to the goal
       const away = Math.atan2(u.y - t.y, u.x - t.x), off = U.angDiff(away, want);
       return away + U.clamp(off, -Math.PI / 3, Math.PI / 3);
     }
-    if (dt <= t.r || dt > dg + R0 || dgt < t.r) continue; // already inside, beyond the goal, or the goal is under it
+    if (dt <= tr || dt > dg + R0 || dgt < tr) continue; // already inside, beyond the goal, or the goal is under it
     const at = Math.atan2(t.y - u.y, t.x - u.x), half = Math.asin(Math.min(1, R0 / dt));
     if (Math.abs(U.angDiff(want, at)) >= half) continue;
     if (dt < bd) { bd = dt; best = { at, half }; }
@@ -201,9 +216,9 @@ A.avoid = function (u, want, gx, gy, list) {
 A.safeSpot = function (S, p, orb) {
   let q = { x: p.x, y: p.y };
   for (let it = 0; it < 6; it++) {
-    const t = A.threats(S).find(t => U.dist(q.x, q.y, t.x, t.y) < t.r + (orb || A.ORBIT) + 200);
+    const t = A.threats(S).find(t => (t.ms || A.cover(S, t.x, t.y) >= A.HOT) && U.dist(q.x, q.y, t.x, t.y) < A.rA(t) + (orb || A.ORBIT) + 200);
     if (!t) return q;
-    const a = Math.atan2(q.y - t.y, q.x - t.x) || (S === 'B' ? Math.PI : 0), R0 = t.r + (orb || A.ORBIT) + 260;
+    const a = Math.atan2(q.y - t.y, q.x - t.x) || (G.west(S) ? Math.PI : 0), R0 = A.rA(t) + (orb || A.ORBIT) + 260;
     q = { x: t.x + Math.cos(a) * R0, y: t.y + Math.sin(a) * R0 };
   }
   return q;
@@ -310,13 +325,22 @@ Unit.prototype.planeUpdate = function (dt) {
   if (orbit && dist < orbit * 1.5) want += Math.PI / 2 * U.clamp((orbit * 1.5 - dist) / (orbit * 0.5), 0, 1.25);
   // a run over a ground target: carry on past it before turning back for the next
   if (chase && !chase.airborne && dist < 70) p.pass = G.time + (p.cas ? 2.5 : 4);
+  // a target inside its turning circle can't be lined up by turning harder (it would circle it for ever): fly straight
+  // out to a turn's width and a half, then come back round onto it for a straight run in
+  if (chase && !chase.airborne) {
+    const R = A.turnR(this), off = Math.abs(U.angDiff(this.heading, want));
+    if (!p.ext && G.time >= (p.pass || 0) && dist < R * 2 && off > 0.6) p.ext = true;
+    if (p.ext && (dist > R * 2.6 || off < 0.25)) p.ext = false;
+    if (p.ext) want = this.heading;
+  } else p.ext = false;
   // every plane keeps clear of known AA and of where the enemy is expected while it flies to and from its work; auto CAS
   // and the AI also break off a run rather than cross known AA (a plane told to hit something under it still goes in)
   const careful = p.cas || this.side !== G.player, dng = A.dangers(this.side);
   if (G.time < (p.pass || 0)) { want = this.heading; if (careful) want = A.avoid(this, want, this.x + Math.cos(want) * 1500, this.y + Math.sin(want) * 1500); }
   else if (chase && !chase.airborne) { if (careful) want = A.avoid(this, want, gx, gy); }
-  else want = A.avoid(this, want, gx, gy, chase ? A.threats(this.side) : dng);
-  const b = A.box;
+  else want = A.avoid(this, want, gx, gy, chase ? A.threats(this.side) : dng, careful ? 0 : (orbit || 300) * 1.3);
+  // on maps without the wide rear area, planes may still swing out past the edge to turn
+  const b0 = A.box, M = G.ext ? 0 : A.PLANE_M, b = b0 && { x0: b0.x0 - M, y0: b0.y0 - M, x1: b0.x1 + M, y1: b0.y1 + M };
   if (b && (this.x < b.x0 + 150 || this.y < b.y0 + 150 || this.x > b.x1 - 150 || this.y > b.y1 - 150)) want = Math.atan2(T.WY / 2 - this.y, T.WX / 2 - this.x);
   // circling the station: throttled back to loiter speed; otherwise full speed
   const vn = orbit && dist < orbit * 2 && !p.rtb ? v * A.LOITER : v;
@@ -436,7 +460,27 @@ A.renderRegion = function (X0, Y0, W0, H0, P) {
     for (let i = 0; i < rr * rr * 0.4; i++) { const an = rnd() * 6.283, dr = Math.sqrt(rnd()) * rr * 0.8; ctx.fillRect(a + Math.cos(an) * dr, c + Math.sin(an) * dr, Math.max(1, 18 / P), Math.max(1, 14 / P)); }
   }
   for (const rd of WG.linesNear(WG.roads, WG.roadBuckets, x0 - 1, y0 - 1, x1 + 1, y1 + 1)) line(WG.smooth(rd, 2), rd.cls === 'highway' ? 14 : 9, 'rgb(186,172,138)');
+  // the ground itself, kept so heights, woods and sight lines work off the map too (see T.heightAt, T.coverAt)
+  cv.grid = { hh, ty, X0, Y0, P, W: PW, H: PH };
   return cv;
+};
+// height and land cover off the battle map, from the rear-area pictures (the sharp 4 km ring first, then the whole airspace)
+A.gridAt = function (x, y) {
+  for (const cv of [A.near, A.outer]) {
+    const g = cv && cv.grid; if (!g) continue;
+    const fx = (x - g.X0) / g.P - 0.5, fy = (y - g.Y0) / g.P - 0.5;
+    if (fx >= 0 && fy >= 0 && fx < g.W - 1 && fy < g.H - 1) return { g, fx, fy };
+  }
+  return null;
+};
+A.heightOff = function (x, y) {
+  const r = A.gridAt(x, y); if (!r) return null;
+  const { g, fx, fy } = r, i = fx | 0, j = fy | 0, tx = fx - i, ty = fy - j, k = j * g.W + i, h = g.hh;
+  return h[k] + (h[k + 1] - h[k]) * tx + (h[k + g.W] - h[k]) * ty + (h[k] - h[k + 1] - h[k + g.W] + h[k + g.W + 1]) * tx * ty;
+};
+A.typeOff = function (x, y) {
+  const r = A.gridAt(x, y); if (!r) return null;
+  const { g, fx, fy } = r; return g.ty[Math.round(fy) * g.W + Math.round(fx)];
 };
 // dim the land outside the battle area a little, and mark its edge
 A.drawOuter = function (c) {
@@ -520,7 +564,7 @@ A.setCAS = function (sel) {
   const v = !s.every(u => u.pl.cas);
   for (const u of s) {
     const p = u.pl; p.cas = v; p.tg = null; p.forced = false;
-    if (v) { p.go = true; p.rtb = false; if (!p.station) p.station = { x: u.side === 'B' ? T.WX * 0.3 : T.WX * 0.7, y: T.WY / 2 }; }
+    if (v) { p.go = true; p.rtb = false; if (!p.station) p.station = { x: G.west(u.side) ? T.WX * 0.3 : T.WX * 0.7, y: T.WY / 2 }; }
   }
   G.msg(`Auto CAS ${v ? 'on' : 'off'} (${s.length} aircraft)` + (v ? ': striking whatever is spotted, steering clear of known air defence' : ''));
 };

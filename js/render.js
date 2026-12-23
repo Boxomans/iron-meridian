@@ -33,10 +33,22 @@ R.draw = function () {
   c.imageSmoothingEnabled = true;
   A.drawOuter(c);
   c.drawImage(T.canvas, 0, 0, T.WX, T.WY);
+  if (UI.heightMode) R.drawHeights(c);
   A.drawEdge(c, px);
   A.drawFields(c);
   // laid bridges (and spans being launched)
   for (const b of G.bridges) if (!b.baked) R.drawBridge(c, b.x, b.y, b.ang, 1, px);
+  // ruins of destroyed depots (engineers can rebuild them): scorched ground, broken crates and the rebuild progress
+  for (const r of G.ruins) {
+    c.save(); c.translate(r.x, r.y);
+    c.fillStyle = 'rgba(30,26,22,0.7)'; c.beginPath(); c.arc(0, 0, 22, 0, Math.PI * 2); c.fill();
+    c.fillStyle = 'rgba(95,80,60,0.9)'; for (let i = 0; i < 5; i++) { const a = i * 2.4 + r.x, d = 6 + (i * 37 % 11); c.fillRect(Math.cos(a) * d - 3, Math.sin(a) * d - 2, 6, 4); }
+    c.strokeStyle = r.side === 'B' ? 'rgba(120,170,255,0.8)' : 'rgba(255,120,100,0.8)'; c.lineWidth = 1.5 * px; c.setLineDash([4 * px, 3 * px]);
+    c.beginPath(); c.arc(0, 0, 24, 0, Math.PI * 2); c.stroke(); c.setLineDash([]);
+    if (r.rep > 0) { c.strokeStyle = '#e8d890'; c.lineWidth = 3 * px; c.beginPath(); c.arc(0, 0, 28, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, r.rep / L.REPAIR_T)); c.stroke(); }
+    if (r.side === G.player || G.spectate) { c.font = `${11 * px}px Segoe UI`; c.textAlign = 'center'; c.fillStyle = 'rgba(240,230,200,0.85)'; c.fillText(r.rear ? 'Rear depot (ruined)' : 'Depot (ruined)', 0, -32); }
+    c.restore();
+  }
   for (const u of G.units) { const o = u.alive && u.orders[0]; if (o && o.t === 'bridge' && o.at) R.drawBridge(c, o.x, o.y, o.ang, Math.min(1, o.layT / G.BRIDGE_TIME), px); }
   // edge of ground too steep for vehicles (infantry can still climb it; the dark hatched cores are cliffs nobody can)
   if (T.steepPath) {
@@ -147,6 +159,7 @@ R.draw = function () {
   R.screenTransform(c);
   R.drawWrecks(c);
   R.drawLocated(c);
+  if (G.phase === 'battle' && !G.spectate && G.sigint) R.drawSigint(c);
   R.drawUnits(c);
 
   // smoke on top of units
@@ -176,6 +189,7 @@ R.draw = function () {
     }
   }
   if (UI.cursorLos && UI.cl) R.drawCursorLosLabels(c);
+  if (UI.heightMode && R.hm) R.drawHeightLegend(c);
   if (UI.losTool && UI.losInfo) {
     const i = UI.losInfo;
     c.font = '12px Segoe UI, sans-serif'; c.textAlign = 'left';
@@ -205,14 +219,88 @@ R.draw = function () {
     }
   }
   // placement ghost
-  if (UI.mode === 'place' && UI.placing) {
-    const ok = G.inDeploy(G.player, UI.mouse.wx, UI.mouse.wy, DEFS[UI.placing]) && G.placeOK(DEFS[UI.placing], UI.mouse.wx, UI.mouse.wy);
-    const fake = { def: DEFS[UI.placing], side: G.player, hp: 1, supp: 0, isHeli: false, isInf: false };
+  if (UI.mode === 'place' && UI.placing && UI.placingDef()) {
+    const pdef = UI.placingDef();
+    // placing a launcher: where its battery's radars let it go
+    if (pdef && pdef.tel && pdef.samSys) for (const r of G.units) if (r.alive && r.side === G.player && r.def.airRadar && r.def.samSys === pdef.samSys) {
+      R.worldTransform(c); c.fillStyle = 'rgba(232,224,176,0.08)'; c.beginPath(); c.arc(r.x, r.y, r.def.samLink, 0, Math.PI * 2); c.fill(); R.drawRadarRings(c, r, 1 / G.cam.z, false); R.screenTransform(c);
+    }
+    const ok = pdef && G.inDeploy(G.player, UI.mouse.wx, UI.mouse.wy, pdef) && G.placeOK(pdef, UI.mouse.wx, UI.mouse.wy);
+    const fake = { def: pdef, side: G.player, hp: 1, supp: 0, isHeli: false, isInf: false };
     c.globalAlpha = ok ? 0.75 : 0.35;
     R.drawUnit(c, fake, UI.mouse.x, UI.mouse.y, R.iconSize(), false, false, true);
     c.globalAlpha = 1;
   }
   R.drawMinimap();
+};
+
+// ---- terrain height map mode (M): the ground coloured by height, low green through tan and brown to pale grey
+// peaks, hill-shaded, with water in blue; the rear areas too. Units, zones and roads stay drawn on top
+R.HCOL = [[0, [46, 104, 60]], [0.18, [98, 150, 72]], [0.38, [196, 196, 104]], [0.58, [204, 150, 82]], [0.78, [146, 92, 60]], [1, [236, 232, 226]]];
+R.hcol = function (e) {
+  const C = R.HCOL; let i = 1; while (i < C.length - 1 && e > C[i][0]) i++;
+  const [a0, c0] = C[i - 1], [a1, c1] = C[i], t = U.clamp((e - a0) / (a1 - a0), 0, 1);
+  return [c0[0] + (c1[0] - c0[0]) * t, c0[1] + (c1[1] - c0[1]) * t, c0[2] + (c1[2] - c0[2]) * t];
+};
+// one picture from a height / land-cover grid (row-major, W × H cells of P metres)
+R.heightImage = function (hh, ty, W, H, P, q) {
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const x = cv.getContext('2d'), img = x.createImageData(W, H), d = img.data;
+  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+    const k = j * W + i, h = hh[k], o = k * 4;
+    if (ty[k] === T.WATER) { d[o] = 52; d[o + 1] = 96; d[o + 2] = 150; d[o + 3] = 255; continue; }
+    const hl = hh[i > 0 ? k - 1 : k], hr = hh[i < W - 1 ? k + 1 : k], hu = hh[j > 0 ? k - W : k], hd = hh[j < H - 1 ? k + W : k];
+    const gx = (hr - hl) / (2 * P) * 3, gy = (hd - hu) / (2 * P) * 3;
+    const sh = U.clamp(1 + (-gx - gy) * 0.35, 0.6, 1.3);
+    const [r, g, b] = R.hcol(R.hq(q, h));
+    d[o] = r * sh; d[o + 1] = g * sh; d[o + 2] = b * sh; d[o + 3] = 255;
+  }
+  x.putImageData(img, 0, 0);
+  return cv;
+};
+// a height's place in the colour scale (0..1), from the quantile table q (65 heights)
+R.hq = function (q, h) {
+  if (h <= q[0]) return 0; if (h >= q[64]) return 1;
+  let a = 0, b = 64; while (b - a > 1) { const m = (a + b) >> 1; if (q[m] <= h) a = m; else b = m; }
+  return (a + (h - q[a]) / (q[b] - q[a])) / 64;
+};
+R.buildHeights = function () {
+  const grids = [A.outer, A.near].map(cv => cv && cv.grid).filter(Boolean);
+  // the colours are spread over the heights of all the land in view, the battle map and the rear areas together,
+  // by how much ground lies at each height: every band of colour covers about as much land, so a low coastal strip
+  // and the high country behind it both show their rises
+  const hs = [];
+  const take = (hh, ty, n, stride) => { for (let k = 0; k < n; k += stride) if (ty[k] !== T.WATER) hs.push(hh[k]); };
+  take(T.h, T.type, T.h.length, Math.max(1, Math.floor(T.h.length / 60000)));
+  if (G.ext) for (const g of grids) take(g.hh, g.ty, g.hh.length, Math.max(1, Math.floor(g.hh.length / 60000)));
+  if (hs.length < 2) hs.push(0, 1);
+  hs.sort((a, b) => a - b);
+  const q = []; for (let i = 0; i <= 64; i++) q.push(hs[Math.min(hs.length - 1, Math.round(i / 64 * (hs.length - 1)))]);
+  for (let i = 1; i < q.length; i++) if (q[i] <= q[i - 1]) q[i] = q[i - 1] + 0.01;
+  R.hm = { key: T.h, ext: G.ext, q, lo: q[0], hi: q[64], map: R.heightImage(T.h, T.type, T.NX, T.NY, T.CELL, q),
+    outer: grids.map(g => ({ cv: R.heightImage(g.hh, g.ty, g.W, g.H, g.P, q), x: g.X0, y: g.Y0, w: g.W * g.P, h: g.H * g.P })) };
+};
+R.drawHeights = function (c) {
+  if (!R.hm || R.hm.key !== T.h || R.hm.ext !== G.ext) R.buildHeights();
+  if (G.ext) for (const o of R.hm.outer) c.drawImage(o.cv, o.x, o.y, o.w, o.h);
+  c.drawImage(R.hm.map, 0, 0, T.WX, T.WY);
+};
+R.drawHeightLegend = function (c) {
+  const w = 220, x = R.W - 250 - w - 20, y = R.H - 30; // beside the minimap, clear of the shop panel
+  c.fillStyle = 'rgba(14,16,12,0.82)'; c.fillRect(x - 8, y - 34, w + 16, 64);
+  const g = c.createLinearGradient(x, 0, x + w, 0);
+  for (const [a, col] of R.HCOL) g.addColorStop(a, `rgb(${col.join(',')})`);
+  c.fillStyle = g; c.fillRect(x, y, w, 12);
+  c.font = '11px Segoe UI, sans-serif'; c.fillStyle = '#dfe4d4'; c.textBaseline = 'alphabetic';
+  c.textAlign = 'left'; c.fillText('Terrain height (M)', x, y - 19);
+  c.fillText(Math.round(R.hm.lo) + ' m', x, y + 25);
+  c.textAlign = 'right'; c.fillText(Math.round(R.hm.hi) + ' m', x + w, y + 25);
+  // the scale isn't even: marks at a quarter, half and three quarters say what height each is
+  c.textAlign = 'center'; c.font = '9px Segoe UI, sans-serif'; c.fillStyle = 'rgba(223,228,212,0.8)';
+  for (const f of [0.25, 0.5, 0.75]) { c.fillRect(x + w * f - 0.5, y + 12, 1, 3); c.fillText(Math.round(R.hm.q[f * 64]) + '', x + w * f, y - 2); }
+  const mh = UI.mouse && UI.mouse.inside ? T.heightAt(UI.mouse.wx, UI.mouse.wy) : null;
+  c.font = '11px Segoe UI, sans-serif'; c.fillStyle = '#dfe4d4';
+  if (mh != null) { c.textAlign = 'center'; c.fillText('cursor ' + Math.round(mh) + ' m', x + w / 2, y + 25); }
 };
 
 // a bridge span (frac < 1: still being launched, drawn out from the near end)
@@ -225,12 +313,29 @@ R.drawBridge = function (c, x, y, ang, frac, px) {
   c.fillStyle = '#d6c597'; c.fillRect(x0, -Wd / 2 + 2, len, Wd - 4);
   c.restore();
 };
+R.RADAR_COL = '#c89bff';
+R.drawRadarRings = function (c, u, px, label) {
+  c.save();
+  c.strokeStyle = R.RADAR_COL; c.globalAlpha = 0.8; c.lineWidth = 1.6 * px; c.setLineDash([14 * px, 6 * px, 3 * px, 6 * px]);
+  c.beginPath(); c.arc(u.x, u.y, u.def.airRadar, 0, Math.PI * 2); c.stroke();
+  c.strokeStyle = '#e8e0b0'; c.globalAlpha = 0.6; c.setLineDash([3 * px, 5 * px]);
+  c.beginPath(); c.arc(u.x, u.y, u.def.samLink, 0, Math.PI * 2); c.stroke(); c.setLineDash([]);
+  if (label) {
+    c.globalAlpha = 0.95; c.font = `${11 * px}px Segoe UI, sans-serif`; c.textAlign = 'center'; c.fillStyle = R.RADAR_COL;
+    c.fillText(`radar ${(u.def.airRadar / 1000).toFixed(0)} km (aircraft, where it has a line to them)`, u.x, u.y - u.def.airRadar - 6 * px);
+    c.fillStyle = '#e8e0b0'; c.fillText(`launchers within ${(u.def.samLink / 1000).toFixed(1)} km`, u.x, u.y - u.def.samLink - 6 * px);
+  }
+  c.restore();
+};
 R.drawSelectionWorld = function (c, px) {
   const sel = UI.liveSel();
   // weapon range rings (only for small selections)
   const ringUnits = sel.length <= 3 ? sel : [];
   if (UI.inspect && UI.inspect.alive && !ringUnits.length) ringUnits.push(UI.inspect);
   for (const u of ringUnits) {
+    // a battery radar: how far it sees aircraft, and the circle its launchers must stand in
+    if (u.def.airRadar) R.drawRadarRings(c, u, px, true);
+    if (u.def.tel && u.def.samSys) for (const r of G.units) if (r.alive && r.side === u.side && r.def.airRadar && r.def.samSys === u.def.samSys && U.dist(r.x, r.y, u.x, u.y) <= SAM_LINK) { c.strokeStyle = '#e8e0b0'; c.globalAlpha = 0.5; c.lineWidth = 1.2 * px; c.setLineDash([2 * px, 5 * px]); c.beginPath(); c.moveTo(u.x, u.y); c.lineTo(r.x, r.y); c.stroke(); c.setLineDash([]); c.globalAlpha = 1; }
     const seen = new Set();
     for (const s of u.weapons) {
       const w = s.w;
@@ -322,11 +427,19 @@ R.drawSelectionWorld = function (c, px) {
 R.drawLinePreview = function (c, px) {
   const l = UI.line, sel = UI.liveSel().filter(u => !u.routed && !u.mountedIn && !u.def.static);
   if (!sel.length) return;
-  const m = UI.mouse, [x1, y1] = R.s2w(m.x, m.y);
+  const m = UI.mouse, [x1, y1] = l.aim ? [l.aim.point ? l.wx + 0.01 : l.aim.x1, l.aim.point ? l.wy : l.aim.y1] : R.s2w(m.x, m.y);
   const col = l.mode === 'attack' ? '#ff6a50' : l.mode === 'fast' ? '#7fd8ff' : l.mode === 'reverse' ? '#e6d36a' : '#8fef7f';
   const shape = UI.lineShape || 0;
-  const { slots, pts } = G.lineSlots(sel, l.wx, l.wy, x1, y1, shape, l.seed);
+  const faceTo = l.aim ? UI.aimFace(l) : null;
+  const { slots, pts } = l.aim && l.aim.point ? { slots: sel.map(u => ({ u, x: l.wx, y: l.wy, face: faceTo ?? u.heading })), pts: [] } : G.faceSlots(G.lineSlots(sel, l.wx, l.wy, x1, y1, shape, l.seed, l.flip), faceTo);
   const len = Math.hypot(x1 - l.wx, y1 - l.wy);
+  if (l.aim) { // the facing arrow being aimed
+    const [mx, my] = R.s2w(m.x, m.y), cx = shape >= 3 || l.aim.point ? l.wx : (l.wx + x1) / 2, cy = shape >= 3 || l.aim.point ? l.wy : (l.wy + y1) / 2;
+    c.save(); c.strokeStyle = col; c.lineWidth = 2.5 * px; c.setLineDash([8 * px, 5 * px]);
+    c.beginPath(); c.moveTo(cx, cy); c.lineTo(mx, my); c.stroke(); c.setLineDash([]);
+    if (faceTo != null) { const h = 12 * px; c.beginPath(); c.moveTo(mx, my); c.lineTo(mx - Math.cos(faceTo - 0.45) * h, my - Math.sin(faceTo - 0.45) * h); c.moveTo(mx, my); c.lineTo(mx - Math.cos(faceTo + 0.45) * h, my - Math.sin(faceTo + 0.45) * h); c.stroke(); }
+    c.restore();
+  }
   c.save();
   c.strokeStyle = col; c.lineWidth = 2 * px; c.globalAlpha = 0.9;
   // the shape outline, growing with the drag
@@ -349,7 +462,7 @@ R.drawLinePreview = function (c, px) {
   }
   // shape name by the cursor
   c.font = `bold ${12 * px}px Segoe UI, sans-serif`; c.textAlign = 'left'; c.textBaseline = 'middle';
-  const label = `${G.SHAPES[shape]} · ${Math.round(len)} m  (scroll: shape)`;
+  const label = l.aim ? 'Facing: drag to aim, release to order' : `${G.SHAPES[shape]}${l.flip ? ' (inverted)' : ''} · ${Math.round(len)} m  (scroll: shape, middle click: invert, Ctrl: set facing)`;
   c.lineWidth = 3 * px; c.strokeStyle = 'rgba(0,0,0,0.75)'; c.strokeText(label, x1 + 14 * px, y1 - 14 * px);
   c.fillStyle = col; c.fillText(label, x1 + 14 * px, y1 - 14 * px);
   c.restore();
@@ -434,6 +547,21 @@ R.drawLocated = function (c) {
     c.moveTo(sx, sy - r - 4); c.lineTo(sx, sy - r + 3); c.moveTo(sx, sy + r - 3); c.lineTo(sx, sy + r + 4); c.stroke();
     c.font = 'bold 10px Segoe UI'; c.textAlign = 'center'; c.fillStyle = '#ff8a70';
     c.fillText(`ARTY ${age < 60 ? '' : '(old) '}${Math.round(age)}s`, sx, sy - r - 7);
+  }
+  c.restore();
+};
+// enemy radars located by their emissions (SIGINT): a rough circle, not the exact spot
+R.drawSigint = function (c) {
+  c.save();
+  for (const f of G.sigint(G.player)) {
+    const [sx, sy] = R.w2s(f.x, f.y), r = Math.max(10, f.err * G.cam.z);
+    c.globalAlpha = 0.75; c.strokeStyle = R.RADAR_COL; c.lineWidth = 1.5; c.setLineDash([2, 4]);
+    c.beginPath(); c.arc(sx, sy, r, 0, Math.PI * 2); c.stroke(); c.setLineDash([]);
+    c.fillStyle = 'rgba(200,155,255,0.07)'; c.fill();
+    // little radiating arcs: an emitter
+    c.beginPath(); for (const q of [4, 8]) { c.moveTo(sx + q * Math.cos(-0.6), sy + q * Math.sin(-0.6)); c.arc(sx, sy, q, -0.6, 0.6); } c.stroke();
+    c.font = 'bold 10px Segoe UI'; c.textAlign = 'center'; c.fillStyle = R.RADAR_COL;
+    c.fillText(`${f.kind}? (SIGINT, ±${(f.err / 1000).toFixed(1)} km)`, sx, sy - r - 6);
   }
   c.restore();
 };
@@ -527,6 +655,8 @@ R.drawGroups = function (c, groups) {
     const proxy = Object.create(g.lead);
     proxy.hp = hp * g.lead.def.hp; proxy.supp = Math.max(...m.map(u => u.supp)); proxy.passenger = null;
     proxy.routed = m.some(u => u.routed);
+    // the icon marks the formation's spot: it doesn't turn or climb with the lead unit (a circling plane would spin it)
+    if (g.lead.isHeli) { proxy.heading = G.west(G.player) ? 0 : Math.PI; Object.defineProperty(proxy, 'isHeli', { value: false }); proxy.speedNow = 0; }
     proxy._ammo = m.reduce((a, u) => a + L.ammoFrac(u), 0) / m.length;
     R.drawUnit(c, proxy, sx, sy, s, UI.inspect && m.includes(UI.inspect), false, false, true);
     if (g.off) R.offTri(c, sx - w / 2 - 11, sy, g.off);

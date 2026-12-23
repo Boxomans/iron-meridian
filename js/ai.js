@@ -2,12 +2,12 @@
 // ---------- REDFOR AI ----------
 const AI = { side: 'R', t: 0, buyT: 20 };
 // the AI may play either side: x positions are written for the right-hand (REDFOR) side and mirrored for BLUFOR
-AI.mx = x => AI.side === 'R' ? x : T.WX - x;
+AI.mx = x => G.west(AI.side) ? T.WX - x : x; // AI plans as if it were at the east end
 AI.base = () => ({ x: AI.mx(T.WX - 250), y: T.WY / 2 });
-AI.filterFor = p => p === 'cmd' ? d => d.cmd : p === 'depot' ? d => d.depotKit : p === 'supply' ? d => d.supply > 0 && !d.depotKit && !d.supBoat : p === 'navsup' ? d => d.supBoat : p === 'radar' ? d => d.radar : p === 'bridge' ? d => d.bridge /* planes only: the airfield is bought on its own */: d => d.cat === p && !d.airfield && !d.radar && !d.bridge && !d.supBoat; // the AI doesn't use bridge layers
+AI.filterFor = p => p === 'cmd' ? d => d.cmd : p === 'depot' ? d => d.depotKit : p === 'supply' ? d => d.supply > 0 && !d.depotKit && !d.supBoat : p === 'navsup' ? d => d.supBoat : p === 'radar' ? d => d.radar : p === 'eng' ? d => d.eng : p === 'bridge' ? d => d.bridge /* planes only: the airfield is bought on its own */: d => d.cat === p && !d.airfield && !d.radar && !d.bridge && !d.supBoat; // the AI doesn't use bridge layers
 AI.pick = function (filter, anyCost) {
   const pts = anyCost ? Infinity : G.sides[AI.side].pts;
-  const c = G.rosterDefs(AI.side).filter(d => filter(d) && G.avail(AI.side, d.key) > 0 && G.totalCost(d) <= pts);
+  const c = G.rosterDefs(AI.side).filter(d => filter(d) && !(d.tel && d.samSys) /* launchers come with their radar */ && G.avail(AI.side, d.key) > 0 && G.totalCost(d) <= pts);
   return c.length ? c[Math.floor(Math.random() * c.length)] : null;
 };
 // every usable spot in our deployment zone (20 m cells): dry level ground for land units, connected water for boats. Built once per map and side
@@ -110,13 +110,22 @@ AI.update = function (dt) {
     if (u.def.warship) { AI.warship(u, foes); continue; }
     if (u.def.type === 'boat') { AI.boat(u, foes, base); continue; }
     if (u.def.bridge) { AI.layer(u, primary, base); continue; }
+    if (L.canRepair(u) && AI.engineer(u)) continue;
+    if (u.passenger && L.canRepair(u.passenger) && AI.engineer(u.passenger)) continue; // engineers riding in a carrier
     if (u.def.cmd) { AI.cmd(u, AI.cmdZone(u, primary, targets, cmdIdx++), combat, base); continue; }
     if (u.def.depotKit) { if (!u.orders.length) L.establish([u]); continue; }
     if (u.def.supply) { if (!(u.autoLog && L.depots(side).length)) AI.supply(u, combat, base); continue; }
     // combat units: keep 1/3 as garrison on captured zones
     const z = u.ai.zone;
-    if (!z || (!primary.includes(z) && !(z.owner === side && u.id % 3 === 0))) u.ai.zone = primary[u.id % primary.length];
-    const zone = u.ai.zone;
+    // against a defended objective the attack goes on one of them, not split across two
+    const aim = AI.defended(primary[0], foes) ? [primary[0]] : primary;
+    if (!z || (!aim.includes(z) && !(z.owner === side && u.id % 3 === 0))) u.ai.zone = aim[u.id % aim.length];
+    let zone = u.ai.zone;
+    // bloodied on this objective: mass for a push instead of feeding units in one by one (see AI.pushPlan)
+    const pz = AI.pushFor(u, zone, base, foes);
+    if (pz) zone = pz;
+    // a vehicle that can't drive to its objective (river in the way, no ford or bridge): send the bridge layer
+    if (u.def.move !== 'foot' && !u.mountedIn && !AI.canReach(u, zone)) AI.wantBridge(u, zone);
     const om = G.cmdOut[side] && u.isInf ? 0.2 : 0.6; // capturing infantry stand inside the zone
     let dest = { x: zone.x + u.ai.off.x * om, y: zone.y + u.ai.off.y * om };
     if (cat === 'AA') dest = AI.toward(zone, base, 350);
@@ -127,11 +136,14 @@ AI.update = function (dt) {
       const near = foes.some(f => !f.airborne && U.dist(f.x, f.y, u.x, u.y) < 800);
       if (U.dist(u.x, u.y, zone.x, zone.y) < 550 || near) {
         const p = G.unload(u);
-        if (p) { p.ai = { zone, off: u.ai.off, t: 0 }; u.orders = []; }
+        if (p) { p.ai = { zone: u.ai.zone, off: u.ai.off, t: 0, staging: u.ai.staging }; u.orders = []; }
       }
     }
     const d = U.dist(u.x, u.y, dest.x, dest.y);
     u.ai.t += 1.5;
+    if (pz && pz.stage && d > 120 && (!u.orders.length || !u.ai.staging)) { u.ai.staging = true; u.ai.t = 0; G.order([u], { t: 'move', x: dest.x, y: dest.y, mode: d > 1400 ? 'fast' : 'normal' }, false); continue; }
+    if (!pz && u.ai.staging) { u.ai.staging = false; u.orders = []; } // the push is on: go (stragglers; launchPush ordered the rest)
+    if (u.ai.pushT && G.time - u.ai.pushT < 90 && u.orders.length) continue; // advancing in the push line: leave it be
     if ((u.orders.length === 0 && d > 120) || (u.ai.t > 60 && d > 200 && u.speedNow < 0.2)) {
       u.ai.t = 0;
       const far = d > 1400 && !foes.some(f => U.dist(f.x, f.y, u.x, u.y) < 1500);
@@ -139,6 +151,85 @@ AI.update = function (dt) {
     }
   }
   AI.reinforce(mine);
+};
+// ---- massing for a push. Each objective keeps a tally of the units this side has lost near it (fading over two
+// minutes). Once three or more have died there without taking it, the units bound for it stop going in one at a time:
+// they gather at a staging point ~1.3 km short of it, and only when enough have arrived (8, or 5 after waiting
+// three minutes, or everything that's coming) do they all attack together. Units already fighting at the zone stay.
+AI.PUSH_LOSSES = 3; AI.PUSH_N = 8; AI.PUSH_WAIT = 180;
+AI.pushState = (z, side) => { z.push = z.push || {}; return (z.push[side] = z.push[side] || { loss: 0, lossT: 0, mode: 'trickle', t0: 0, goT: 0 }); };
+AI.noteLoss = function (u) {
+  if (!u.def || u.def.static || u.def.plane || u.def.type === 'boat' || u.def.supply || u.def.cmd) return;
+  for (const z of T.zones) {
+    if (z.owner === u.side || U.dist(u.x, u.y, z.x, z.y) > 1500) continue;
+    const p = AI.pushState(z, u.side);
+    p.loss = p.loss * Math.exp(-(G.time - p.lossT) / 120) + (u.isInf ? 0.6 : 1); p.lossT = G.time;
+  }
+};
+{ const kill = G.kill; G.kill = function (u, bySide) { if (u && u.alive) AI.noteLoss(u); return kill.apply(this, arguments); }; }
+// where this unit should head for its objective: null = straight at it; else { x, y, stage } (stage: wait there)
+// an objective worth a proper attack: held by the enemy, or with enemy known on or near it (an empty neutral one is
+// simply raced for)
+AI.defended = (z, foes) => !!z && z.owner !== AI.side && (z.owner && z.owner !== 'N' || foes.some(f => !f.airborne && U.dist(f.x, f.y, z.x, z.y) < 900));
+// where the attackers gather: out of reach of the defenders' direct fire (their longest gun or missile seen near the
+// objective, plus a margin), so they aren't picked off while they wait
+AI.stageDist = function (zone, foes) {
+  let r = 600;
+  for (const f of foes) { if (f.airborne || U.dist(f.x, f.y, zone.x, zone.y) > 900) continue; for (const s of f.weapons) if (!s.w.ind && s.w.k !== 'AA' && s.w.rg) r = Math.max(r, s.w.rg); }
+  return U.clamp(r + 500, 1000, 3000);
+};
+AI.pushFor = function (u, zone, base, foes) {
+  if (!zone || zone.owner === AI.side || u.isHeli || u.def.cat === 'AA' || u.def.cat === 'LOG') return null;
+  const p = AI.pushState(zone, AI.side), loss = p.loss * Math.exp(-(G.time - p.lossT) / 120);
+  // a defended objective is always attacked in one push; an undefended one only after losses there
+  if (p.mode === 'trickle') { if (loss < AI.PUSH_LOSSES && !AI.defended(zone, foes)) return null; p.mode = 'mass'; p.t0 = G.time; p.goT = 0; }
+  if (U.dist(u.x, u.y, zone.x, zone.y) < 650 && !u.ai.staging) return null; // already in the fight there
+  if (!p.stD || G.time - (p.stT || 0) > 30) { p.stD = AI.stageDist(zone, foes); p.stT = G.time; }
+  const st = AI.toward(zone, base, p.stD);
+  p.stage = st;
+  // an attack under way: it runs 90 s, then whoever's left and the next wave mass again
+  if (p.goT && G.time - p.goT < 90) return null;
+  if (p.goT && G.time - p.goT >= 90) { p.goT = 0; p.t0 = G.time; if (loss < 1 && !AI.defended(zone, foes)) { p.mode = 'trickle'; return null; } }
+  // count who's gathered and who's still on the way
+  const bound = G.units.filter(o => o.alive && !o.mountedIn && o.side === AI.side && o.ai && o.ai.zone === zone && !o.def.cmd && !o.def.supply && o.def.cat !== 'AA' && !o.isHeli && (o.ai.staging || o === u));
+  const here = bound.filter(o => U.dist(o.x, o.y, st.x, st.y) < 500).length, coming = bound.length - here;
+  const wait = G.time - p.t0;
+  // go with 8 (or most of what's bound for it, if fewer), 5 after three minutes, everything once nothing more is
+  // coming, or whatever has gathered after six minutes, but never a lone unit or two
+  const full = Math.min(AI.PUSH_N, Math.max(3, Math.ceil(bound.length * 0.75)));
+  if (here >= full || (here >= 5 && wait > AI.PUSH_WAIT) || (here >= 3 && coming === 0 && wait > 60) || (here >= 3 && wait > AI.PUSH_WAIT * 2)) {
+    p.goT = G.time;
+    AI.launchPush(zone, st, bound.filter(o => U.dist(o.x, o.y, st.x, st.y) < 600), base, foes);
+    return null;
+  }
+  // wait at the start line abreast, facing the objective, not bunched up
+  const dx = zone.x - st.x, dy = zone.y - st.y, dl = Math.hypot(dx, dy) || 1, k = (u.id % 11) - 5;
+  return { x: st.x - dy / dl * k * 55, y: st.y + dx / dl * k * 55, owner: zone.owner, stage: true };
+};
+// the push goes in: smoke laid in front of the objective and a short barrage on it, then everyone advances together
+// as a firing line across the objective, vehicles and foot each held to their slowest so the line stays a line
+AI.launchPush = function (zone, st, units, base, foes) {
+  units = units.filter(u => u.alive && !u.mountedIn && !u.routed);
+  if (!units.length) return;
+  for (const u of units) { u.ai.staging = false; u.ai.pushT = G.time; }
+  const dx = zone.x - st.x, dy = zone.y - st.y, dl = Math.hypot(dx, dy) || 1, px = -dy / dl, py = dx / dl;
+  const half = U.clamp(units.length * 28, 120, 450);
+  // the line runs across the objective, a little past its middle
+  const cx = zone.x + dx / dl * 60, cy = zone.y + dy / dl * 60;
+  G.issueLine(units, cx - px * half, cy - py * half, cx + px * half, cy + py * half, 'attack', false, 0, 1 + (zone.x | 0));
+  const veh = units.filter(u => !u.isInf), inf = units.filter(u => u.isInf);
+  for (const g of [veh, inf]) { const cap = Math.min(...g.map(u => u.def.speed)); for (const u of g) u.spCap = cap; }
+  // artillery support: smoke across the defenders' front (between them and the start line), shells on the objective
+  const arty = G.units.filter(a => a.alive && a.side === AI.side && !a.mountedIn && a.def.cat === 'ART');
+  const known = foes.filter(f => !f.airborne && U.dist(f.x, f.y, zone.x, zone.y) < 700);
+  const sx = zone.x - dx / dl * 220, sy = zone.y - dy / dl * 220;
+  let smoked = 0;
+  for (const a of arty) {
+    const can = (smoke, x, y) => a.weapons.some(w => w.w.ind && (smoke ? w.w.k === 'SMOKE' || w.w.smoke : w.w.k !== 'SMOKE') && w.ammo > 0 && U.dist(a.x, a.y, x, y) <= w.w.rg && U.dist(a.x, a.y, x, y) >= (w.w.mn || 0));
+    if (smoked < 2 && can(true, sx, sy)) { G.order([a], { t: 'fire', x: sx + px * (smoked ? 120 : -120), y: sy + py * (smoked ? 120 : -120), smoke: true, n: 3 }, false); smoked++; continue; }
+    const tg = known.length ? known[Math.floor(Math.random() * known.length)] : zone;
+    if (can(false, tg.x, tg.y)) G.order([a], { t: 'fire', x: tg.x, y: tg.y, smoke: false, n: 3 }, false);
+  }
 };
 AI.cmd = function (u, zone, combat, base) {
   // command units follow the troops: never out in front. They enter a zone once at least two fighting units are on it (or it's already ours),
@@ -228,8 +319,21 @@ AI.wantBridge = function (u, z) {
   G.order([l], { t: 'bridge', x: spot.x, y: spot.y, ang: spot.ang }, false);
   AI.bridgeJob = { layer: l, spot };
 };
+// engineers rebuild the side's destroyed depots (at most two engineer units per ruin); true while busy with one
+AI.engineer = function (u) {
+  const ord = x => x && x.orders[0] && (x.orders[0].t === 'repair' || x.orders[0].t === 'engDrop');
+  if (ord(u) || ord(u.mountedIn)) return true;
+  if (G.phase !== 'battle') return false;
+  const busy = r => G.units.filter(e => e.alive && e.side === u.side && ord(e) && e.orders[0].ruin === r).length;
+  // engineers: up to two units per ruin; infantry standing in for missing engineers: one
+  const r = G.ruins.filter(r => r.side === u.side && busy(r) < (u.def.eng ? 2 : 1)).sort((a, b) => U.dist(a.x, a.y, u.x, u.y) - U.dist(b.x, b.y, u.x, u.y))[0];
+  if (!r) return false;
+  L.repairOrder([u], r, false);
+  return true;
+};
 // bridge layers wait a little behind the front until a bridge is needed
 AI.layer = function (u, primary, base) {
+  if (u.withdraw) return; // used up: on its way back to the rear
   if (u.orders[0] && u.orders[0].t === 'bridge') return;
   const z = primary[0]; if (!z) return;
   const dest = AI.toward(z, base, 1300);
@@ -301,7 +405,7 @@ AI.arty = function (u, foes) {
     for (const g of foes) if (g !== f && U.dist(g.x, g.y, f.x, f.y) < 150) sc += 1;
     if (sc > bs) { bs = sc; best = f; }
   }
-  if (best) G.order([u], { t: 'fire', x: best.x, y: best.y, smoke: false, n: 2 }, false);
+  if (best) G.order([u], { t: 'fire', x: best.x, y: best.y, smoke: false, n: 2, tg: best }, false);
 };
 AI.heli = function (u, foes, primary, base) {
   if (u.hp < 4) { if (!u.ai.home) { u.ai.home = true; G.order([u], { t: 'move', x: base.x, y: base.y, mode: 'normal' }, false); } return; }
@@ -322,10 +426,12 @@ AI.heli = function (u, foes, primary, base) {
 };
 // what to buy next: the category furthest below its wanted share, among categories the orbat still has units for
 AI.choose = function (deploying) {
-  const want = { cmd: Math.min(3, Math.max(1, Math.ceil(T.zones.length / 2))), supply: 1, TNK: 5, INF: 6, REC: 2, AA: 2, ART: 2, SUP: 2, HEL: 1, AIR: A.fields(AI.side).length ? 4 : 0, bridge: AI.needBridgeT != null && G.time - AI.needBridgeT < 90 ? 1 : 0, radar: 1, NAV: AI.navWant(), navsup: 0 };
-  const have = { cmd: 0, supply: 0, TNK: 0, INF: 0, REC: 0, AA: 0, ART: 0, SUP: 0, HEL: 0, AIR: 0, bridge: 0, radar: 0, NAV: 0, navsup: 0 };
+  const want = { cmd: Math.min(3, Math.max(1, Math.ceil(T.zones.length / 2))), supply: 1, TNK: 5, INF: 6, REC: 2, AA: 2, ART: 2, SUP: 2, HEL: 1, AIR: A.fields(AI.side).length ? 4 : 0, bridge: AI.needBridgeT != null && G.time - AI.needBridgeT < 90 ? 1 : 0, eng: G.ruins.some(r => r.side === AI.side) ? 1 : 0, // engineers to rebuild a lost depot
+    radar: 1, NAV: AI.navWant(), navsup: 0 };
+  const have = { eng: 0, cmd: 0, supply: 0, TNK: 0, INF: 0, REC: 0, AA: 0, ART: 0, SUP: 0, HEL: 0, AIR: 0, bridge: 0, radar: 0, NAV: 0, navsup: 0 };
   for (const u of G.units) {
     if (!u.alive || u.side !== AI.side || u.mountedIn && u.def.type !== 'inf') continue;
+    if (u.def.eng) have.eng++;
     if (u.def.airfield) { /* not a plane */ } else if (u.def.bridge) { if (u.bridges > 0) have.bridge++; } else if (u.def.cmd) have.cmd++; else if (u.def.supBoat) have.navsup++; else if (u.def.supply && !u.def.towSup) have.supply++; else if (u.def.radar) have.radar++; else if (have[u.def.cat] != null) have[u.def.cat]++;
   }
   // command vehicles: about one per two zones (max 3), and at most one every 150 s (75 s if it has none) — they die capturing, and used to be rebought endlessly

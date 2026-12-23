@@ -18,7 +18,7 @@ LOS.ray = function (ax, ay, ah, bx, by, bh, smokes, stepLen) {
     const t = i / n, x = ax + dx * t, y = ay + dy * t;
     const g = T.heightAt(x, y), lh = ah + (bh - ah) * t;
     if (g > lh) { block = t; break; }
-    const ty = T.typeAt(x, y);
+    const ty = T.coverAt(x, y);
     if (ty === T.FOREST && lh < g + LOS.FOREST_H) { fd += sl; if (fd > LOS.FOREST_DEPTH) { block = t; break; } }
     else if (ty === T.TOWN && lh < g + LOS.TOWN_H) { td += sl; if (td > LOS.TOWN_DEPTH) { block = t; break; } }
   }

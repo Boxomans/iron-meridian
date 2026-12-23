@@ -25,6 +25,20 @@ L.hurt = u => !u.isInf && u.hp < u.def.hp * L.HURT;
 L.needsSup = u => L.lowAmmo(u) || L.hurt(u);
 L.isTruck = u => u.def.supply > 0 && !u.def.depot;
 L.depots = side => G.units.filter(u => u.alive && u.side === side && u.def.depot);
+// rear depots (the two free ones) are fed from off the map and never run dry; forward depots (set up by depot
+// trucks) only have what trucks bring them from the rear
+L.rears = side => L.depots(side).filter(d => d.rear);
+L.nearestRear = function (u, minSupply) {
+  let best = null, bd = Infinity;
+  for (const d of L.rears(u.side)) { if (d.supply < (minSupply || 1)) continue; const dd = U.dist(u.x, u.y, d.x, d.y); if (dd < bd) { bd = dd; best = d; } }
+  return best;
+};
+// who can rebuild a ruined depot: combat engineers; a side whose orbats have none uses ordinary infantry, at half speed
+L.hasEng = side => { L._eng = L._eng || {}; if (L._eng[side] == null) L._eng[side] = (G.rosterDefs ? G.rosterDefs(side) : []).some(d => d.eng); return L._eng[side]; };
+L.canRepair = u => !!u && (u.def.eng || (!L.hasEng(u.side) && u.isInf && !u.def.supply && !u.def.cmd && u.def.speed > 0));
+L.repairRate = u => u.def.eng ? 1 : 0.5;
+L.FWD_WANT = 0.7;   // trucks top up a forward depot that has less than this share of its stock
+L.REPAIR_T = 60;    // seconds for one engineer unit to rebuild a depot (two or three together are quicker)
 // air defence also draws ammunition from its own side's airfields, which keep their own stocks for it (see L.fieldTick)
 L.FIELD_R = 400;
 L.fieldServes = (f, u) => f.def.airfield && u.def.cat === 'AA';
@@ -108,6 +122,28 @@ L.ORDERS = {
     }
   },
   // supply truck run: go to a client and wait while it rearms, or go to the depot and refill
+  // engineers rebuild a destroyed depot: stand among the ruins for L.REPAIR_T seconds (shared by up to three units)
+  repair(u, o, dt) {
+    const r = o.ruin;
+    if (!G.ruins.includes(r)) { u.nextOrder(); return; }
+    if (U.dist(u.x, u.y, r.x, r.y) > 30) { u.goTo(r.x, r.y, 'normal', dt, false); return; }
+    const crew = G.units.filter(e => e.alive && e.side === u.side && e.orders[0] && e.orders[0].t === 'repair' && e.orders[0].ruin === r && U.dist(e.x, e.y, r.x, r.y) <= 30);
+    const n = Math.min(3, crew.length), rate = crew.slice(0, 3).reduce((a, e) => a + L.repairRate(e), 0) / Math.max(1, crew.slice(0, 3).length);
+    r.rep += dt / n * Math.min(n, 1 + (n - 1) * 0.6) * rate;
+    if (r.rep < L.REPAIR_T) return;
+    G.ruins.splice(G.ruins.indexOf(r), 1);
+    const d = G.spawn('b_depot', r.side, r.x, r.y); d.heading = r.heading; d.rear = r.rear; d.supply = r.rear ? d.def.supply : 0;
+    if (r.side === G.player) G.msg(`${u.def.name} rebuilt the ${r.rear ? 'rear' : 'forward'} depot` + (r.rear ? '' : ': it is empty until trucks bring supply'), r.side);
+    u.nextOrder();
+  },
+  // a carrier with engineers aboard drives them to the ruins and drops them off to start work
+  engDrop(u, o, dt) {
+    const r = o.ruin, p = u.passenger;
+    if (!G.ruins.includes(r) || !p) { u.nextOrder(); return; }
+    if (U.dist(u.x, u.y, r.x, r.y) > 60) { u.goTo(r.x, r.y, 'fast', dt, false); return; }
+    u.nextOrder();
+    const e = G.unload(u); if (e) e.orders = [{ t: 'repair', ruin: r }];
+  },
   logi(u, o, dt) {
     const tg = o.target;
     if (!tg || !tg.alive || tg.mountedIn) { u.nextOrder(); return; }
@@ -115,7 +151,8 @@ L.ORDERS = {
     if (o.wx != null) { if (U.dist(u.x, u.y, o.wx, o.wy) > 40 && U.dist(u.x, u.y, tg.x, tg.y) > near) { u.goTo(o.wx, o.wy, 'fast', dt, false); return; } }
     else if (U.dist(u.x, u.y, tg.x, tg.y) > near) { u.goTo(tg.x, tg.y, 'fast', dt, !o.refill); return; }
     o.wait = (o.wait || 0) + dt;
-    if (o.refill) { if (u.supply >= u.def.supply * 0.98 || tg.supply < 5 || o.wait > 120) u.nextOrder(); }
+    if (o.deliver) { if (u.supply < 5 || tg.supply >= tg.def.supply * 0.98 || o.wait > 150) u.nextOrder(); }
+    else if (o.refill) { if (u.supply >= u.def.supply * 0.98 || tg.supply < 5 || (tg.def.depot && !tg.rear && L.rears(u.side).length && tg.supply <= tg.def.supply * L.FWD_FLOOR + 1) || o.wait > 120) u.nextOrder(); }
     else if (L.ammoFrac(tg) > 0.95 || u.supply < 5 || o.wait > 60) u.nextOrder();
   },
 };
@@ -172,7 +209,15 @@ L.tick = function (dt) {
   if (L.t > 0) return;
   L.t = 0.5;
   const claimed = new Set();
-  for (const u of G.units) { const o = u.alive && u.orders[0]; if (o && o.t === 'logi' && !o.refill) claimed.add(o.target); }
+  // units being served are spoken for (one truck each); depots take as many trucks as they have room for: inc is what
+  // is already on its way to each (loads being delivered, and the full load of a truck filling up for it)
+  claimed.inc = new Map();
+  for (const u of G.units) {
+    const o = u.alive && u.orders[0]; if (!o || o.t !== 'logi') continue;
+    if (o.deliver) claimed.inc.set(o.target, (claimed.inc.get(o.target) || 0) + u.supply);
+    else if (o.forDepot) claimed.inc.set(o.forDepot, (claimed.inc.get(o.forDepot) || 0) + u.def.supply);
+    else if (!o.refill) claimed.add(o.target);
+  }
   for (const u of G.units) {
     if (!u.alive || u.mountedIn || u.routed || u.def.static) continue;
     if (u.autoSup && !L.isTruck(u)) {
@@ -183,7 +228,7 @@ L.tick = function (dt) {
         if (c) {
           const post = u.post && U.dist(u.post.x, u.post.y, u.x, u.y) < 3000 ? u.post : { x: u.x, y: u.y, face: u.heading };
           u.orders = [{ t: 'resupply', depot: c.depot, wx: c.x, wy: c.y, rx: post.x, ry: post.y, face: post.face, rest: [] }]; u.path = null;
-          if (u.side === G.player) G.msg(`${u.def.name} ${L.lowAmmo(u) ? 'low on ammo' : 'badly damaged'}, going to resupply`);
+          if (u.side === G.player) G.msg(`${u.def.name} ${L.lowAmmo(u) ? 'low on ammo' : typeof FUEL !== 'undefined' && FUEL.low(u) ? 'low on fuel' : 'badly damaged'}, going to resupply`);
         }
       } else if (!busy && L.needsSup(u)) {
         const d = L.nearestDepot(u, 20);
@@ -193,12 +238,14 @@ L.tick = function (dt) {
           const rest = u.orders.filter(o => o.t === 'move' && !o.auto && !o.rout);
           const post = u.post && U.dist(u.post.x, u.post.y, u.x, u.y) < 1500 ? u.post : { x: u.x, y: u.y, face: u.faceDir != null ? u.faceDir : u.heading };
           u.orders = [{ t: 'resupply', depot: d, rx: post.x, ry: post.y, face: post.face, area: post.area || null, rest }]; u.path = null;
-          if (u.side === G.player) G.msg(`${u.def.name} ${L.lowAmmo(u) ? 'low on ammo' : 'badly damaged'}, returning to ${d.def.airfield ? 'the airfield' : 'depot'}`);
+          if (u.side === G.player) G.msg(`${u.def.name} ${L.lowAmmo(u) ? 'low on ammo' : typeof FUEL !== 'undefined' && FUEL.low(u) ? 'low on fuel' : 'badly damaged'}, returning to ${d.def.airfield ? 'the airfield' : 'depot'}`);
         }
       }
     }
     if (u.isInf && !(u.orders[0] && u.orders[0].sabotage)) L.sabotageSeek(u);
     if (u.autoLog && L.isTruck(u) && !u.orders.length) (L.isBoat(u) ? L.planBoatRun : L.planRun)(u, claimed);
+    // idle engineers go and rebuild a destroyed depot of their own within 400 m (the AI sends them from anywhere: AI.engineer)
+    if (u.def.eng && !u.orders.length && u.side === G.player && G.phase === 'battle') { const r = L.nearestRuin(u, 400); if (r) L.repairOrder([u], r, false); }  // (infantry standing in for missing engineers only go when told)
     if (!u.orders.length && u.crossT != null) u.crossT = null; // stopped before crossing: preparation is lost
     // AI units re-plan when fresh losses show up on the route ahead
     if (u.side !== G.player && u.path && u.pathDV !== Path.dangerVer[u.side]) {
@@ -227,26 +274,103 @@ L.tick = function (dt) {
     }
     if (u.autoArty && !u.orders.length && u.stance !== 2 && G.phase === 'battle') {
       const t = L.artyTarget(u);
-      if (t) G.order([u], { t: 'fire', x: t.x, y: t.y, smoke: false, n: 2, auto: true }, false);
+      if (t) G.order([u], { t: 'fire', x: t.x, y: t.y, smoke: false, n: 2, auto: true, tg: t }, false);
     }
   }
 };
+// send engineers to rebuild a ruin; those riding in a carrier are driven there first
+L.repairOrder = function (units, ruin, queue) {
+  for (const u of units) {
+    if (!L.canRepair(u)) continue;
+    if (u.mountedIn) G.order([u.mountedIn], { t: 'engDrop', ruin }, queue);
+    else G.order([u], { t: 'repair', ruin }, queue);
+  }
+};
+L.nearestRuin = function (u, maxD) {
+  let best = null, bd = maxD || Infinity;
+  for (const r of G.ruins) { if (r.side !== u.side) continue; const dd = U.dist(u.x, u.y, r.x, r.y); if (dd < bd) { bd = dd; best = r; } }
+  return best;
+};
+// a supply truck's next job: refill at a rear depot when low; serve units short of ammo; carry supply up to a forward
+// depot that is running low (one truck per depot); otherwise top up and wait by a rear depot
+// where a truck running ammo to units fills up: the nearest depot with stock to spare, a forward depot too while it holds
+// more than L.FWD_FLOOR of its capacity (nearer the fighting than driving all the way back to a rear depot)
+L.FWD_FLOOR = L.FWD_WANT; // never below what would call for a delivery, or trucks would carry it straight back
+L.nearestStock = function (u) {
+  let best = null, bd = Infinity;
+  for (const d of L.depots(u.side)) {
+    if (G.ext && !A.onMap(d.x, d.y)) continue;
+    if (d.rear ? d.supply < 20 : d.supply < d.def.supply * L.FWD_FLOOR + 50) continue;
+    const dd = U.dist(u.x, u.y, d.x, d.y); if (dd < bd) { bd = dd; best = d; }
+  }
+  return best;
+};
+// how much more a forward depot can take: up to 95% of its capacity, less what is already on its way to it
+L.depotRoom = (d, claimed) => d.rear ? 0 : d.def.supply * 0.95 - d.supply - ((claimed.inc && claimed.inc.get(d)) || 0);
+// what a truck's supply runs are for (u.logMode, the player's toggle on each truck):
+//   'depot' (the player's default): carries supply from the rear depots up to the forward depots, nothing else. It
+//           only ever loads at a rear depot, so it can never take from a forward depot.
+//   'units': runs ammo out to units (artillery, and anything that has sat still a while) short of it, loading at the
+//            nearest depot with stock, forward depots included; it never unloads into a depot.
+//   'both' (AI trucks): depots first, then units.
+// With every rear depot gone, a depot truck falls back to unit runs from what the forward depots have left.
+L.logMode = u => u.logMode || (u.side === G.player ? 'depot' : 'both');
 L.planRun = function (u, claimed) {
-  const depot = L.nearestDepot(u, 20);
-  if (u.supply < u.def.supply * 0.25) { if (depot) u.orders = [{ t: 'logi', target: depot, refill: true }]; return; }
-  // clients: artillery, or anything that has been stationary for a while, that is short of ammo
+  const rears = L.rears(u.side).length > 0;
+  const mode = !rears ? 'units' : u.logMode || (u.side === G.player ? 'depot' : 'both');
+  const depot = L.nearestRear(u, 20) || (rears ? null : L.nearestDepot(u, 20));
+  const stock = mode === 'units' ? (L.nearestStock(u) || depot) : depot;
+  if (mode === 'units') u.lastLoad = null;
+  if (u.supply < u.def.supply * 0.25) {
+    // low: fill up at a rear depot when a forward depot needs carrying to (that's what the load is for), else the nearest stock
+    const needFwd = L.depots(u.side).some(d => L.depotRoom(d, claimed) > 0 && d.supply < d.def.supply * L.FWD_WANT);
+    const src = mode === 'units' ? stock : needFwd || mode === 'depot' ? depot : stock;
+    if (src) u.orders = [{ t: 'logi', target: src, refill: true }];
+    return;
+  }
+  // first, forward depots: a truck with a good load carries it to the forward depot with the most room still to fill
+  // (counting trucks already on their way there), any that is under 95%, so the depots are kept topped up before
+  // units are served directly. A truck under half full fills up at a rear depot first, if a depot is running low (<70%)
+  if (rears && mode !== 'units') {
+    let fwd = null, bs = -Infinity;
+    for (const d of L.depots(u.side)) {
+      if (d.rear || d === u.lastLoad || (G.ext && !A.onMap(d.x, d.y))) continue;
+      const room = L.depotRoom(d, claimed); if (room <= 0) continue;
+      const sc = room / d.def.supply - U.dist(u.x, u.y, d.x, d.y) / 20000; // emptiest first, nearer breaks ties
+      if (sc > bs) { bs = sc; fwd = d; }
+    }
+    if (fwd && u.supply > u.def.supply * 0.5) {
+      claimed.inc.set(fwd, (claimed.inc.get(fwd) || 0) + u.supply);
+      u.orders = [{ t: 'logi', target: fwd, deliver: true }]; return;
+    }
+    if (fwd && depot && fwd.supply < fwd.def.supply * L.FWD_WANT) {
+      claimed.inc.set(fwd, (claimed.inc.get(fwd) || 0) + u.def.supply);
+      u.orders = [{ t: 'logi', target: depot, refill: true, forDepot: fwd }]; return;
+    }
+  }
+  // then clients: artillery, or anything that has been stationary for a while, that is short of ammo
+  if (mode === 'depot') { // nothing to carry: fill up at the rear if under half, else wait by the nearest forward depot
+    if (u.supply < u.def.supply * 0.5 && depot) { u.orders = [{ t: 'logi', target: depot, refill: true }]; return; }
+    let w = null, wd = Infinity;
+    for (const d of L.depots(u.side)) { if (d.rear || (G.ext && !A.onMap(d.x, d.y))) continue; const dd = U.dist(u.x, u.y, d.x, d.y); if (dd < wd) { wd = dd; w = d; } }
+    w = w || depot;
+    if (w && U.dist(u.x, u.y, w.x, w.y) > 250) u.orders = [{ t: 'move', x: w.x, y: w.y + 80, mode: 'fast' }];
+    return;
+  }
   let best = null, bd = Infinity;
   for (const c of G.units) {
     if (!c.alive || c.mountedIn || c.side !== u.side || c.def.supply || c.isHeli || c.def.move === 'boat' || claimed.has(c)) continue; // trucks can't reach boats
+    if (G.ext && !A.onMap(c.x, c.y)) continue; // nor anything out in the rear areas, off the map (it's restocked from behind)
     if (c.def.cat !== 'ART' && (c.stillT || 0) < L.STILL_T) continue;
     if (L.ammoFrac(c) > L.CLIENT_AMMO) continue;
     const dd = U.dist(u.x, u.y, c.x, c.y);
     if (dd < bd) { bd = dd; best = c; }
   }
   if (best) { claimed.add(best); u.orders = [{ t: 'logi', target: best }]; return; }
-  // nothing to do: top up at the depot and wait beside it
+  // nothing to do: a truck that is down to half fills up at the nearest stock; otherwise it waits where it is near a depot
+  // (never driving all the way back with a near-full load just to top it off)
   if (!depot) return;
-  if (u.supply < u.def.supply * 0.98) u.orders = [{ t: 'logi', target: depot, refill: true }];
+  if (u.supply < u.def.supply * 0.5 && stock) u.orders = [{ t: 'logi', target: stock, refill: true }];
   else if (U.dist(u.x, u.y, depot.x, depot.y) > 250) u.orders = [{ t: 'move', x: depot.x, y: depot.y + 80, mode: 'fast' }];
 };
 
@@ -325,17 +449,30 @@ L.sabotageSeek = function (u) {
   u.orders.unshift({ t: 'attack', target: best, auto: true, sabotage: true }); u.path = null;
 };
 
-// ---- once per second, from G.supplyTick: depots refill trucks and receive supply from the rear ----
+// ---- once per second: rear depots load trucks and are restocked from off the map; forward depots are unloaded into
+// by trucks sent to them (a forward depot never loads trucks, or they would just carry its stock about) ----
 L.depotTick = function () {
+  const anyRear = { B: L.rears('B').length > 0, R: L.rears('R').length > 0 };
   for (const d of G.units) {
     if (!d.alive || !d.def.depot) continue;
+    const loads = d.rear || !anyRear[d.side]; // with every rear depot gone, forward depots hand out what they have left
     for (const t of G.units) {
-      if (!t.alive || t.side !== d.side || !L.isTruck(t) || t.mountedIn) continue;
+      if (!t.alive || t.side !== d.side || !L.isTruck(t) || t.mountedIn || L.isBoat(t)) continue;
       if (U.dist(d.x, d.y, t.x, t.y) > 200) continue;
-      const n = Math.min(L.TRUCK_REFILL, t.def.supply - t.supply, d.supply);
-      if (n > 0) { t.supply += n; d.supply -= n; }
+      const o = t.orders[0];
+      if (!d.rear && o && o.t === 'logi' && o.deliver && o.target === d) {
+        const n = Math.min(L.TRUCK_REFILL, t.supply, d.def.supply - d.supply);
+        if (n > 0) { t.supply -= n; d.supply += n; }
+      } else if (loads && !(o && o.deliver)) {
+        const n = Math.min(L.TRUCK_REFILL, t.def.supply - t.supply, d.supply);
+        if (n > 0) { t.supply += n; d.supply -= n; t.lastLoad = null; }
+      } else if (!d.rear && o && o.t === 'logi' && o.refill && o.target === d && !o.forDepot && t.logMode !== 'depot' && !(t.side === G.player && !t.logMode)) {
+        // a forward depot fills a truck that came to it for a unit run, keeping its floor
+        const n = Math.min(L.TRUCK_REFILL, t.def.supply - t.supply, d.supply - d.def.supply * L.FWD_FLOOR);
+        if (n > 0) { t.supply += n; d.supply -= n; t.lastLoad = d; }
+      }
     }
-    d.supply = Math.min(d.def.supply, d.supply + L.DEPOT_REGEN);
+    if (d.rear) d.supply = Math.min(d.def.supply, d.supply + L.DEPOT_REGEN);
   }
 };
 

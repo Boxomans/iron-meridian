@@ -170,11 +170,15 @@ ORB.support = function () {
     const divs = ORB.BUILTIN.filter(o => o.era === e.id && o.nation === n.id && o.year);
     const year = divs.length ? Math.max(...divs.map(o => o.year)) : +(String(e.years).match(/(\d{4})\D*$/) || [0, 0])[1] || null;
     const sup = HIST.filter(d => d.supBoat && d.era === e.id);
-    const mk = (kind, name, desc, units) => out.push({ id: `${kind}-${e.id}-${n.id}`, kind, name, nation: n.id, era: e.id, year, builtin: true, desc, units });
+    const mk = (kind, name, desc, units) => { const m = ORB.NAV_META[`${kind}-${e.id}-${n.id}`];
+      out.push({ id: `${kind}-${e.id}-${n.id}`, kind, name: m ? m[1] : name, nation: n.id, era: e.id, year: m ? m[0] : year, builtin: true, desc: m ? m[2] + ' ' + desc : desc, units }); };
     const planes = HIST.filter(d => d.plane && of(d));
     if (planes.length) {
-      const aa = HIST.filter(d => d.cat === 'AA' && !d.plane && of(d)).slice(0, 1);
-      mk('air', `${n.name} Air Wing (${e.short})`, `A squadron-strength air wing: two of each of its ${planes.length} aircraft types, the airfield they fly from and AA guns to guard it.`,
+      const aa = HIST.filter(d => d.cat === 'AA' && !d.plane && of(d)).slice(0, 1), meta = ORB.AIR_META[e.id + '-' + n.id];
+      if (meta) { out.push({ id: `air-${e.id}-${n.id}`, kind: 'air', name: meta[1], nation: n.id, era: e.id, year: meta[0], builtin: true,
+        desc: `${meta[2]} Two of each aircraft (${planes.map(d => d.name).join(', ')}), the airfield they fly from and AA guns to guard it.`,
+        units: planes.map(d => [d.key, 2]).concat([['b_airfield', 1]], aa.map(d => [d.key, 2])) }); }
+      else mk('air', `${n.name} Air Wing (${e.short})`, `A squadron-strength air wing: two of each of its ${planes.length} aircraft types, the airfield they fly from and AA guns to guard it.`,
         planes.map(d => [d.key, 2]).concat([['b_airfield', 1]], aa.map(d => [d.key, 2])));
     }
     const ships = HIST.filter(d => d.warship && of(d));
@@ -185,6 +189,64 @@ ORB.support = function () {
       boats.map(d => [d.key, 3]).concat(sup.map(d => [d.key, 1])));
   }
   return (ORB._sup = out);
+};
+// the air wings by name and date: each era's aircraft in the game come from one part of it, so the wing is dated to that
+ORB.AIR_META = {
+  'ww1-US': [1918, 'US Air Service Group (Meuse-Argonne, 1918)', 'Pursuit and observation squadrons of the AEF.'],
+  'ww1-UK': [1918, 'RAF Wing (Hundred Days, 1918)', 'Fighter, fighter-reconnaissance and day-bomber squadrons of the new RAF.'],
+  'ww1-FR': [1918, 'Groupe de combat (1918)', 'SPADs and Nieuports with Breguet and Salmson bombers and spotters.'],
+  'ww1-DE': [1918, 'Luftstreitkräfte Geschwader (1918)', 'A Jagdgeschwader with Schlachtstaffeln, spotters and a Gotha bomber flight.'],
+  'ww1-RU': [1916, 'Imperial Russian Air Service (1916)', 'Nieuport fighters, Anatra spotters and the great Ilya Muromets bombers.'],
+  'ww2-US': [1945, 'USAAF Tactical Air Command (1945)', 'Ninth Air Force fighter-bombers and medium bombers over Germany, with the first P-80s.'],
+  'ww2-UK': [1944, 'RAF 2nd Tactical Air Force (Normandy, 1944)', 'Spitfires, rocket Typhoons and Mosquito fighter-bombers.'],
+  'ww2-DE': [1945, 'Luftwaffe Gefechtsverband (1945)', 'The last Luftwaffe: Bf 109s, Fw 190s, Me 262 jets, Stukas and Ju 88s.'],
+  'ww2-SU': [1944, 'VVS Air Division (Bagration, 1944)', 'Yak fighters, Il-2 Shturmoviks and Pe-2 dive bombers.'],
+  'ww2-JP': [1944, 'Japanese Air Group (Philippines, 1944)', 'Zeros, Hayates and Val dive bombers.'],
+  'ecw-US': [1952, 'Fifth Air Force & Task Force 77 (Korea, 1952)', 'Sabres and Thunderjets, carrier Panthers, Corsairs and Skyraiders, and B-26 night intruders.'],
+  'ecw-UK': [1956, 'RAF Strike Wing (Suez, 1956)', 'Meteors, Venoms, Hunters, Sea Furies and Canberras.'],
+  'ecw-FR': [1956, "Armée de l'Air Escadre (Suez, 1956)", 'Ouragans and Mystère IVs with A-26 Invaders.'],
+  'ecw-SU': [1953, 'VVS Air Division (1953)', 'MiG-15s and MiG-17s, Il-10s, La-11s and Il-28 jet bombers.'],
+};
+// the naval forces by name and date, from the ships each nation has in the game
+ORB.NAV_META = {
+  'navy-ww1-US': [1918, 'US Naval Forces in European Waters (Queenstown, 1918)', 'Wickes flush-deckers with scout and armoured cruisers on Atlantic convoy duty.'],
+  'navy-ww1-UK': [1918, 'Harwich Force (1918)', 'Light cruisers and destroyers guarding the southern North Sea.'],
+  'coast-ww1-UK': [1918, 'Coastal Motor Boat Flotilla (Zeebrugge, 1918)', 'Fast torpedo-carrying CMBs of the Dover Patrol.'],
+  'navy-ww1-FR': [1917, 'Flottille de torpilleurs (Otranto, 1917)', 'French destroyers and a flotilla leader in the Adriatic.'],
+  'coast-ww1-FR': [1916, 'Flottille fluviale (1916)', 'River patrol launches on the canals and rivers of Flanders.'],
+  'navy-ww1-DE': [1915, 'Baltic Scouting Group (1915)', 'Torpedo boats, a light cruiser and an armoured cruiser raiding the Russian coast.'],
+  'navy-ww1-RU': [1916, 'Baltic Fleet Mine Division (1916)', 'Novik-class destroyers, the fastest of their day, with a cruiser in support.'],
+  'navy-ww1-IT': [1917, 'Regia Marina Scouting Force (Otranto, 1917)', 'Destroyers and scout cruisers contesting the Otranto Barrage.'],
+  'coast-ww1-IT': [1918, 'MAS Flotilla (Premuda, 1918)', 'The motor torpedo boats that sank the Szent István.'],
+  'navy-ww2-US': [1944, 'Task Group 38.2 Screen (Leyte Gulf, 1944)', 'Fletchers screening Brooklyn and Baltimore cruisers.'],
+  'coast-ww2-US': [1943, 'Motor Torpedo Boat Squadron (Solomons, 1943)', 'Elco PT boats hunting barges and the Tokyo Express at night.'],
+  'navy-ww2-UK': [1943, 'Home Fleet Cruiser Squadron (North Cape, 1943)', 'Tribal destroyers with Town and County cruisers on Arctic convoy cover.'],
+  'coast-ww2-UK': [1942, 'Coastal Forces ML Flotilla (St Nazaire, 1942)', 'Fairmile B motor launches of the Channel and the St Nazaire raid.'],
+  'navy-ww2-SU': [1941, 'Baltic Fleet Squadron (Tallinn, 1941)', 'Gnevny-class destroyers and the cruiser Kirov.'],
+  'coast-ww2-SU': [1942, 'Volga Flotilla (Stalingrad, 1942)', 'Armoured river boats with tank turrets, ferrying and firing across the Volga.'],
+  'navy-ww2-DE': [1945, 'Kriegsmarine Battle Group (Baltic, 1945)', 'Destroyers and cruisers shelling the advancing Red Army along the Baltic coast.'],
+  'coast-ww2-DE': [1944, 'Schnellboot-Flottille (Channel, 1944)', 'S-boats raiding the invasion shipping off Normandy.'],
+  'navy-ww2-IT': [1941, 'Regia Marina Cruiser Division (Matapan, 1941)', 'Soldati destroyers with Zara and Abruzzi cruisers.'],
+  'coast-ww2-IT': [1942, 'Squadriglia MAS (Black Sea, 1942)', 'Italian torpedo boats sent to the Black Sea for the siege of Sevastopol.'],
+  'navy-ww2-JP': [1944, 'Second Fleet Screen (Leyte Gulf, 1944)', 'Fubuki destroyers with Agano and Takao cruisers.'],
+  'coast-ecw-US': [1965, 'Swift Boat & PTF Force (Vietnam, 1965)', 'Coastal patrol craft and Nasty fast patrol boats of Market Time.'],
+  'coast-ecw-FRG': [1960, 'Schnellbootgeschwader (Baltic, 1960)', 'The Bundesmarine\'s first Jaguar-class torpedo boats.'],
+  'coast-ecw-UK': [1960, '2nd Fast Patrol Boat Squadron (Portsmouth, 1960)', 'Dark and Brave class gas-turbine fast patrol boats.'],
+  'coast-ecw-FR': [1953, 'Dinassaut River Flotilla (Indochina, 1953)', 'Armoured LCM monitors of the river assault divisions.'],
+  'coast-ecw-SU': [1962, 'Baltic Fleet Fast Attack Brigade (1962)', 'Armoured boats, P-6 torpedo boats and the first Komar and Osa missile boats.'],
+  'coast-ecw-JP': [1963, 'JMSDF Torpedo Boat Division (1963)', 'Postwar Japanese fast torpedo boats.'],
+  'coast-ecw-KP': [1965, 'KPA Navy Fast Attack Squadron (1965)', 'Soviet-built torpedo boats and Komar missile boats.'],
+  'coast-ecw-KR': [1950, 'ROKN Patrol Force (Korea, 1950)', 'PT boats and the subchaser Baekdusan, which sank a North Korean landing ship on the first night of the war.'],
+  'coast-cw-US': [1985, 'PHM Squadron Two (Key West, 1985)', 'River and coastal patrol boats, an Asheville gunboat and a Pegasus missile hydrofoil.'],
+  'coast-cw-FRG': [1985, 'Schnellbootgeschwader (Baltic, 1985)', 'Type 148 missile boats waiting for the Warsaw Pact fleets.'],
+  'coast-cw-FR': [1985, 'Escadrille de vedettes lance-missiles (1985)', 'La Combattante missile boats.'],
+  'coast-cw-SU': [1985, 'Baltic Fleet Light Forces Brigade (1985)', 'Shmel river monitors, Osa II missile boats and Turya hydrofoils.'],
+  'coast-cw-JP': [1985, 'JMSDF Coastal Defence Group (1985)', 'Torpedo boats and Mizutori subchasers.'],
+  'coast-cw-EG': [1973, 'Egyptian Navy Missile Boats (Yom Kippur, 1973)', 'Osa boats of the first missile-boat war.'],
+  'coast-cw-SY': [1973, 'Syrian Navy Missile Boats (Latakia, 1973)', 'Osa boats of the Battle of Latakia.'],
+  'coast-cw-IQ': [1980, 'Iraqi Navy Missile Boats (Persian Gulf, 1980)', 'Osa boats at the start of the Iran–Iraq War.'],
+  'coast-cw-KP': [1985, 'KPA Navy East Sea Fleet (1985)', 'Missile, torpedo and fire-support craft of the northern coast.'],
+  'coast-cw-KR': [1987, 'ROKN Coastal Squadron (1987)', 'Chamsuri patrol boats, Paek Ku missile gunboats and a Dong Hae corvette.'],
 };
 ORB.all = () => ORB.BUILTIN.concat(ORB.support(), ORB.auto(), ORB.custom());
 ORB.get = id => ORB.all().find(o => o.id === id) || null;
@@ -210,6 +272,16 @@ ORB.roster = function (ids, unlimited, count) {
     let brs = HIST.filter(d => d.bridge && d.era === o.era && d.nation === o.nation);
     if (!brs.length) brs = HIST.filter(d => d.bridge && d.era === o.era && d.side === side).slice(0, 1);
     for (const d of brs) { const e = m.get(d.key) || { max: 0, used: 0 }; e.max = unlimited ? Infinity : e.max + 2 * mult; m.set(d.key, e); }
+    // and engineers (they rebuild destroyed depots), three squads of its nation's, when it lists none of its own
+    if (!o.units.some(([k]) => DEFS[k] && DEFS[k].eng)) {
+      const eng = UNIT_LIST.filter(d => d.eng && d.buy !== false && d.era === o.era && d.nation === o.nation).sort((a, b) => a.cost - b.cost)[0];
+      if (eng) { const e = m.get(eng.key) || { max: 0, used: 0 }; e.max = unlimited ? Infinity : e.max + 3 * mult; m.set(eng.key, e); }
+    }
+    // and the long-range missile batteries its army fielded in that era (corps and army air defence), one of each
+    for (const d of UNIT_LIST) if (d.battery && d.era === o.era && d.nation === o.nation && !o.units.some(([k]) => k === d.key)) {
+      const e = m.get(d.key) || { max: 0, used: 0 }; e.max = unlimited ? Infinity : e.max + mult; m.set(d.key, e);
+      for (const [lk, n] of d.battery) { const f = m.get(lk) || { max: 0, used: 0 }; f.max = unlimited ? Infinity : f.max + n * mult; m.set(lk, f); }
+    }
     const nat = HIST.some(d => d.plane && d.era === o.era && d.nation === o.nation) ? o.nation : ((o.era === 'ww2' && ORB.AIR_PROXY2[o.nation]) || (o.era === 'ecw' && ORB.AIR_PROXY50[o.nation]) || ORB.AIR_PROXY[o.nation]);
     // observation balloons, in eras that flew them: its nation's (or its air ally's), two of each
     { const bal = HIST.filter(d => d.balloon && d.era === o.era && (d.nation === o.nation || d.nation === nat));
