@@ -15,6 +15,8 @@ for (const n of [
   { id: 'RU', name: 'Russian Empire', short: 'RUS', home: 'R' },
   { id: 'IT', name: 'Italy', short: 'ITA', home: 'R' },
   { id: 'JP', name: 'Japan', short: 'JPN', home: 'R' },
+  { id: 'BR', name: 'Brazil', short: 'BRA', home: 'B' },
+  { id: 'AR', name: 'Argentina', short: 'ARG', home: 'R' },
 ]) { NATIONS.push(n); NATION[n.id] = n; }
 
 // ---------------- weapons ----------------

@@ -25,6 +25,8 @@ AI.cells = function (boat) {
 // a random usable spot, leaning towards (x, y): the closest of a dozen random picks. null if the zone has nowhere usable
 AI.spot = function (x, y, def) {
   if (def && def.warship) { const w = A.rearWater(AI.side, T.WX / 2, T.WY / 2); return w && { x: w.x + (Math.random() - 0.5) * 200, y: w.y + (Math.random() - 0.5) * 200 }; }
+  // aircraft go straight to their base, so at sea they come aboard the carrier
+  if (def && def.plane && !AI.cells(false).length) { const f = A.fields(AI.side, def)[0]; return f ? { x: f.x, y: f.y } : null; }
   const c = AI.cells(def && def.type === 'boat'), n = c.length / 2;
   if (!n) return null;
   let bx = 0, by = 0, bd = Infinity;
@@ -119,6 +121,8 @@ AI.update = function (dt) {
     if (u.def.balloon) { AI.balloon(u, primary, base); continue; }
     if (cat === 'HEL' || u.isHeli) { AI.heli(u, foes, primary, base); continue; }
     if (u.def.type === 'boat' && u.def.supply) continue; // supply boats run themselves (L.planBoatRun)
+    // out at sea the destroyers and light cruisers go for the objectives, under the big ships' guns
+    if (u.def.warship && !u.ai.guard && /^(DD|DDG|CL|FF|FFG)$/.test(u.def.warship) && !AI.cells(false).length && T.zones.every(z => z.wet) && !(u.ai.st = AI.shipStation(u)).guard) { AI.boat(u, foes, base); continue; }
     if (u.def.warship) { AI.warship(u, foes); continue; }
     if (u.def.type === 'boat') { AI.boat(u, foes, base); continue; }
     if (u.def.bridge) { AI.layer(u, primary, base); continue; }
@@ -536,7 +540,7 @@ AI.shipStation = function (u) {
   }
   // escorts: a carrier with fewer than two guards takes this ship
   const cvs = G.units.filter(c => c.alive && c.side === side && c.def.warship === 'CV');
-  for (const cv of cvs) {
+  for (const cv of u.def.capital ? [] : cvs) { // battleships are there to shoot, not to screen
     const guards = G.units.filter(g => g.alive && g !== u && g.side === side && g.ai && g.ai.guard === cv).length;
     if (guards < 2) {
       u.ai.guard = cv; const cs = cv.ai && cv.ai.st ? cv.ai.st : AI.shipStation(cv);
@@ -642,8 +646,12 @@ AI.choose = function (deploying) {
   // command vehicles: about one per two zones (max 3), and at most one every 150 s (75 s if it has none) — they die capturing, and used to be rebought endlessly
   const cmdOK = deploying ? have.cmd < want.cmd : (AI.cmdBuyT || -1e9) + (have.cmd === 0 ? 75 : 150) <= G.time;
   want.navsup = have.NAV >= 3 ? Math.floor(have.NAV / 3) : 0; // a supply boat once there are three warships, one per three
+  // no dry ground to put anyone on (the open sea): ships and aircraft are all there is to buy
+  const sea = !AI.cells(false).length;
+  if (sea) { want.NAV = 8; want.navsup = have.NAV >= 4 ? 1 : 0; }
   const ranked = [];
   for (const k in want) {
+    if (sea && k !== 'NAV' && k !== 'navsup' && k !== 'AIR') continue;
     if (k === 'cmd' && !cmdOK) continue;
     if (k === 'supply' && have.supply >= want.supply * 3) continue;
     // artillery cap: about one gun per seven fighting units (never fewer than the minimum)

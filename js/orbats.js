@@ -136,7 +136,7 @@ ORB.auto = function () {
   const out = [];
   for (const e of ERAS) for (const n of NATIONS) {
     const u = UNIT_LIST.filter(d => d.buy && d.nation === n.id && d.era === e.id);
-    if (!u.length) continue;
+    if (!u.some(d => d.cat !== 'NAV' && !d.eng && !d.bridge)) continue; // nobody to fight on land (a navy only)
     out.push({ id: `all-${e.id}-${n.id}`, name: `${n.name} — all units`, nation: n.id, era: e.id, year: null, auto: true, builtin: true,
       desc: `Every ${n.name} unit of the ${e.name} (${e.years}) roster.`, units: u.map(d => [d.key, ORB.defCount(d)]) });
   }

@@ -826,7 +826,7 @@ G.expDmg = function (w, e) {
   if (w.k === 'SA') { const a = def.armor; return a[0] === 0 ? w.he * 0.5 : a[1] === 0 ? w.he * 0.35 : a[2] === 0 ? w.he * 0.15 : 0; }
   const arm = Math.round(def.armor[0] * 0.6 + def.armor[1] * 0.4);
   let a = 0;
-  if (w.ap > 0) { const diff = w.ap - arm; a = diff >= 0 ? 1 + diff * 0.3 : Math.max(0, 1 + diff * 0.35); }
+  if (w.ap > 0) { const diff = w.ap - arm; a = diff >= 0 ? 1 + diff * 0.3 + (w.big && arm > 2 ? w.he : 0) : Math.max(0, 1 + diff * 0.35); }
   return a + (w.he || 0) * Math.max(0, 1 - arm * 0.4);
 };
 G.value = function (w, e) {
@@ -899,7 +899,7 @@ G.applyHit = function (tg, w, fx, fy, d, mult, top, bySide) {
     let ap = w.ap || 0;
     if (w.k === 'KE' && w.rg && ap > 3) ap *= 1 + 0.2 * (1 - U.clamp(d / w.rg, 0, 1)); // KE gains penetration up close
     let a = 0;
-    if (ap > 0) { const diff = ap - arm; a = diff >= 0 ? 1 + diff * 0.3 : Math.max(0, 1 + diff * 0.35); }
+    if (ap > 0) { const diff = ap - arm; a = diff >= 0 ? 1 + diff * 0.3 + (w.big && arm > 2 ? w.he : 0) : Math.max(0, 1 + diff * 0.35); } // a battleship's shell through the armour bursts inside
     dmg = (a + (w.he || 0) * Math.max(0, 1 - arm * 0.4)) * mult;
   }
   const men0 = def.type === 'inf' ? Math.ceil(tg.hp - 1e-6) : 0;
@@ -922,7 +922,7 @@ G.areaDamage = function (x, y, w, bySide, top, fx, fy) {
   const R2 = w.rad * 2.5;
   for (const u of G.units) {
     if (!u.alive || u.mountedIn || u.airborne) continue;
-    const d = U.dist(x, y, u.x, u.y);
+    const d = u.def.hull ? G.hullDist(u, x, y) : U.dist(x, y, u.x, u.y);
     if (d > R2) continue;
     let a;
     if (u.isInf) a = w.rad * 0.5 * (u.supp > 60 ? 0.85 : 1); // pinned men are lying flat

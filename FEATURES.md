@@ -269,16 +269,25 @@ Vision is the core of the game. Units can't shoot what nobody on their side has 
 ## 14. The naval war
 
 - **Warships across the eras:**
-  - WW1 and WW2 destroyers and light and heavy cruisers for every naval power.
+  - WW1 and WW2 destroyers and light and heavy cruisers for every naval power, Brazil and Argentina included.
+  - **Capital ships** of both world wars, in battle fleet orbats with their own screens:
+    - United States: New York, Wyoming, Nevada; Iowa, South Dakota, Tennessee, Alaska.
+    - United Kingdom: Queen Elizabeth, Iron Duke, Lion, Dreadnought; King George V, Nelson, Queen Elizabeth (rebuilt), Renown.
+    - Japan: Fusō, Kongō, Kawachi; Yamato, Nagato, Fusō (rebuilt), Kongō.
+    - Russia: Gangut, Imperatritsa Mariya, Andrei Pervozvanny, Rurik; Gangut (Marat).
+    - France: Bretagne, Courbet, Danton, Edgar Quinet; Richelieu, Dunkerque, Bretagne (modernised), Algérie.
+    - Brazil: Minas Geraes, as built and modernised. Argentina: Rivadavia, as built and modernised, and the Veinticinco de Mayo cruisers.
+  - Big guns run from 10-inch to Yamato's 46 cm. Their shells burst inside armour they get through, and spread widely until the fall of shot is corrected.
+  - Shells and bombs hit a warship anywhere along her hull, not just at her centre.
   - Post-war destroyers and guided-missile destroyers.
   - Frigates and destroyer escorts, the green-water escorts: River and Buckley (1944); Whitby, Riga and Dealey (1950s–60s); Oliver Hazard Perry, Knox, Krivak I, Type 22 and Bremen (1985). They join their nation's Surface Task Force, two of each class, with the search radars of their day.
-  - The buy list sorts ships into Blue water (carriers, cruisers, destroyers), Green water (frigates, corvettes, missile, torpedo and patrol boats), Brown water (river patrol boats, armoured boats, monitors) and Supply, each a section you can fold.
-  - Carriers: Essex 1944, Essex SCB-27A, Kitty Hawk and Nimitz.
+  - The buy list sorts ships into Blue water (carriers, battleships, cruisers, destroyers), Green water (frigates, corvettes, missile, torpedo and patrol boats), Brown water (river patrol boats, armoured boats, monitors) and Supply, each a section you can fold.
+  - Carriers: Shōkaku 1942 (Zeros, Vals, Kates), Illustrious 1945 (Seafires, Corsairs, Avengers), Essex 1944, Essex SCB-27A, Kitty Hawk and Nimitz.
 - **Naval weapons:** period naval guns (5-inch/38, 5-inch/54 and others), and AA guns and missiles from Bofors and Oerlikons to Terrier, Tartar, Standard SM-2MR, Sea Sparrow and Phalanx. Carriers' F-14s carry Phoenix missiles.
 - **Boats:** patrol and gun boats for rivers, lakes and coasts. They move on water only, under bridges too, and are placed on water inside the deployment zone.
 - **Supply boats** keep naval forces supplied.
 - **Rear-area warships** stand off the map in open water and fire onto the battlefield.
-- **Purely naval battles** can be fought on open ocean, with coastal and blue-water objectives.
+- **Purely naval battles** can be fought on open ocean, with coastal and blue-water objectives. There the AI buys ships and carrier aircraft; its destroyers and light cruisers go for the objectives under the big ships' guns.
 
 ## 15. The computer opponent
 

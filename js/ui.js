@@ -174,7 +174,7 @@ UI.shopSections = function (cat) {
     of: d => d.airfield ? 'field' : d.role === 'recon' ? 'rec' : (d.navy ? 'c' : 'l') + (d.role === 'fighter' ? 'f' : 's'),
   };
   if (cat === 'NAV') return {
-    order: [['blue', 'Blue water', 'Ocean-going warships: carriers, cruisers and destroyers. They stand off in the rear water area'],
+    order: [['blue', 'Blue water', 'Ocean-going warships: carriers, battleships, cruisers and destroyers. They stand off in the rear water area'],
       ['green', 'Green water', 'Coastal warships: frigates, corvettes, missile, torpedo and patrol boats'],
       ['brown', 'Brown water', 'River craft: river patrol boats, armoured boats and monitors'], ['sup', 'Supply', 'Supply boats: keep the others stocked']],
     of: d => d.supBoat ? 'sup' : d.warship === 'FF' || d.warship === 'FFG' ? 'green' : d.warship ? 'blue' : UI.SHOP_BROWN.has(d.key) ? 'brown' : 'green',

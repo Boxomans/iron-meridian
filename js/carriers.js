@@ -79,10 +79,11 @@ ORB.CVG = [
     for (const [id, era, year, name, desc, ships] of ORB.CVG) {
       const planes = HIST.filter(d => d.plane && (d.wings || []).includes(id)), sup = HIST.filter(d => d.supBoat && d.era === era);
       // the ships (sea list) and the carrier's air wing (air list, apart from the land-based wings) are separate orbats
-      out.push({ id, kind: 'navy', name, nation: 'US', era, year, builtin: true,
+      const nation = DEFS[ships[0][0]].nation;
+      out.push({ id, kind: 'navy', name, nation, era, year, builtin: true,
         desc: `${desc} The ships only: add its carrier air wing from the Air list for the planes. Placed in the rear water area only, so on dry maps it goes unused.`,
         units: ships.concat(sup.map(d => [d.key, 2])) });
-      if (planes.length) out.push({ id: id.replace('cvg-', 'cvw-'), kind: 'air', carrierWing: true, name: 'Carrier Air Wing — ' + name.replace(/ Carrier Group| Carrier Battle Group| Carrier Task Group,?/, '').trim(), nation: 'US', era, year, builtin: true,
+      if (planes.length) out.push({ id: id.replace('cvg-', 'cvw-'), kind: 'air', carrierWing: true, name: 'Carrier Air Wing — ' + name.replace(/ Carrier Group| Carrier Battle Group| Carrier Task Group,?/, '').trim(), nation, era, year, builtin: true,
         desc: `Two of each aircraft (${planes.map(d => d.name).join(', ')}). They fly only from a carrier: add the ${name} from the Sea list (if there's no carrier they use an airfield if the side has one).`,
         units: planes.map(d => [d.key, 2]) });
     }

@@ -621,4 +621,6 @@ AI.placeField = function () {
     const x = AI.mx(T.WX + A.M * (0.45 + Math.random() * 0.3)), y = T.WY / 2 + (Math.random() - 0.5) * T.WY * (0.5 + n / 200);
     if (G.inDeploy(AI.side, x, y, d) && G.buy(d.key, AI.side, x, y)) return;
   }
+  // a carrier, and all of that is land: the rear water nearest the fighting (it moves out to sea from there)
+  if (d.carrier) { const s = AI.spot(0, 0, d); if (s) G.buy(d.key, AI.side, s.x, s.y); }
 };
